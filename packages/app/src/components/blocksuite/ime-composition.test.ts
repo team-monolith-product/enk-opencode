@@ -7,7 +7,13 @@ import { createPage } from "./blocksuite-doc"
 
 type Range = { index: number; length: number }
 type Inline = {
-  yText: { toString(): string; insert(index: number, text: string): void; doc: { transact(fn: () => void, origin: unknown): void } }
+  yText: {
+    toString(): string
+    toDelta(): unknown
+    insert(index: number, text: string): void
+    format(index: number, length: number, attributes: Record<string, unknown>): void
+    doc: { transact(fn: () => void, origin: unknown): void }
+  }
   eventSource: HTMLElement
   toDomRange(range: Range): globalThis.Range | null
   waitForUpdate(): Promise<void>
@@ -25,7 +31,7 @@ afterEach(async () => {
   )
 })
 
-async function setup(text: string, selection: Range) {
+async function setup(text: string, selection: Range, bold?: Range) {
   const host = document.createElement("div")
   document.body.append(host)
   const page = await createPage({ theme: "light", init: true })
@@ -33,6 +39,7 @@ async function setup(text: string, selection: Range) {
   await page.attach(host)
   const inline = (page.editor.querySelector("rich-text") as unknown as { inlineEditor: Inline }).inlineEditor
   if (text) inline.yText.insert(0, text)
+  if (bold) inline.yText.format(bold.index, bold.length, { bold: true })
   await inline.waitForUpdate()
   const dom = inline.toDomRange(selection)!
   getSelection()!.removeAllRanges()
@@ -110,6 +117,24 @@ describe("IME composition", () => {
     const { inline } = await setup("abc", { index: 1, length: 1 })
     await compose(inline, [["제", { index: 1, length: 1 }]], "제")
     expect(inline.yText.toString()).toBe("a제c")
+  })
+
+  test("keeps the formatting of re-opened text after other text", async () => {
+    const { inline } = await setup("ab주", { index: 3, length: 0 }, { index: 2, length: 1 })
+    await compose(inline, [["주제", { index: 2, length: 1 }]], "주제")
+    expect(inline.yText.toDelta()).toEqual([{ insert: "ab" }, { insert: "주제", attributes: { bold: true } }])
+  })
+
+  test("keeps the formatting of re-opened text at the start of a line", async () => {
+    const { inline } = await setup("주X", { index: 1, length: 0 }, { index: 0, length: 1 })
+    await compose(inline, [["주제", { index: 0, length: 1 }]], "주제")
+    expect(inline.yText.toDelta()).toEqual([{ insert: "주제", attributes: { bold: true } }, { insert: "X" }])
+  })
+
+  test("keeps plain text plain when re-opened after formatted text", async () => {
+    const { inline } = await setup("ab주", { index: 3, length: 0 }, { index: 0, length: 2 })
+    await compose(inline, [["주제", { index: 2, length: 1 }]], "주제")
+    expect(inline.yText.toDelta()).toEqual([{ insert: "ab", attributes: { bold: true } }, { insert: "주제" }])
   })
 
   test("keeps a collaborator's text inserted before a re-opened composition", async () => {
