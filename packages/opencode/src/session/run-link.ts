@@ -228,7 +228,12 @@ export namespace RunLink {
             : db
                 .select({ id: RunLinkTable.user_message_id })
                 .from(RunLinkTable)
-                .where(inArray(RunLinkTable.user_message_id, users.map((item) => item.id)))
+                .where(
+                  inArray(
+                    RunLinkTable.user_message_id,
+                    users.map((item) => item.id),
+                  ),
+                )
                 .all()
                 .map((item) => item.id),
         )
@@ -250,11 +255,7 @@ export namespace RunLink {
    * before it) — the next step that reads it links it, and if no step does, it starts a run of its own.
    * Rows up to the mark are always taken: one missing from the read was hidden by compaction, not unread.
    */
-  export function arrivals(
-    sessionID: SessionID,
-    afterRow: number,
-    read?: { row: number; ids: ReadonlySet<string> },
-  ) {
+  export function arrivals(sessionID: SessionID, afterRow: number, read?: { row: number; ids: ReadonlySet<string> }) {
     const rows = Database.use((db) =>
       db
         .select({ id: MessageTable.id, data: MessageTable.data, row: sql<number>`rowid` })
@@ -277,11 +278,14 @@ export namespace RunLink {
 
   /**
    * Whether a user message someone asked to have answered is still unread: stored after the run's
-   * last read (`readAt`) and no later than the latest loop() call (`wantedAt` — a noReply prompt
-   * stored after it asked for no answer), with no answer since. A failed answer counts as an answer,
-   * so a failed prompt is not retried by itself.
+   * last read (`read.row`) and not returned by it (`read.ids` — the mark is taken before the read, so
+   * a prompt stored while the read was in flight is past it yet was read), no later than the latest
+   * loop() call (`wantedAt` — a noReply prompt stored after it asked for no answer), with no answer
+   * since. A failed answer counts as an answer, so a failed prompt is not retried by itself; nor is a
+   * prompt read alongside it that the model answered together under the other one's id.
    */
-  export function unread(sessionID: SessionID, readAt: number, wantedAt: number) {
+  export function unread(sessionID: SessionID, read: { row: number; ids: ReadonlySet<string> }, wantedAt: number) {
+    const readAt = read.row
     if (!Number.isFinite(readAt) || wantedAt <= readAt) return false
     const rows = Database.use((db) =>
       db
@@ -290,7 +294,12 @@ export namespace RunLink {
         .where(and(gt(sql`rowid`, readAt), eq(MessageTable.session_id, sessionID)))
         .all(),
     )
-    const answered = new Set(rows.flatMap((row) => ((row.data as Role).role === "assistant" ? [(row.data as Role).parentID] : [])))
-    return rows.some((row) => (row.data as Role).role === "user" && row.row <= wantedAt && !answered.has(row.id))
+    const answered = new Set(
+      rows.flatMap((row) => ((row.data as Role).role === "assistant" ? [(row.data as Role).parentID] : [])),
+    )
+    return rows.some(
+      (row) =>
+        (row.data as Role).role === "user" && row.row <= wantedAt && !answered.has(row.id) && !read.ids.has(row.id),
+    )
   }
 }

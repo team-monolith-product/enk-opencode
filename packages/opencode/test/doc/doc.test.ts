@@ -2306,6 +2306,39 @@ describe("doc", () => {
     })
   })
 
+  test("prompts read together while the read was in flight are not re-run after the answer fails", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      init: InstanceBootstrap,
+      fn: async () => {
+        await Project.fromDirectory(tmp.path)
+        const session = await Session.create({})
+        const insert = (id: string, data: Record<string, unknown>) =>
+          Database.use((db) =>
+            db
+              .insert(MessageTable)
+              .values({ id: id as never, session_id: session.id, time_created: 0, data: data as never })
+              .run(),
+          )
+        insert("msg_user_inflight_0", { role: "user", time: { created: 0 } })
+        // The step's mark is taken, then two prompts land before its read returns: the read holds both.
+        const mark = RunLink.mark(session.id as never)
+        insert("msg_user_inflight_1", { role: "user", time: { created: 0 } })
+        insert("msg_user_inflight_2", { role: "user", time: { created: 0 } })
+        const wanted = RunLink.lastRow(session.id as never)
+        // The model answered both under the newest one, and that answer failed.
+        insert("msg_assistant_inflight", { role: "assistant", parentID: "msg_user_inflight_2", error: {} })
+        const read = { row: mark.row, ids: new Set(["msg_user_inflight_0", "msg_user_inflight_1", "msg_user_inflight_2"]) }
+
+        expect(RunLink.unread(session.id as never, read, wanted)).toBe(false)
+        // A prompt the read did not return is still unread.
+        const partial = { row: mark.row, ids: new Set(["msg_user_inflight_0", "msg_user_inflight_2"]) }
+        expect(RunLink.unread(session.id as never, partial, wanted)).toBe(true)
+      },
+    })
+  })
+
   test("a previous run's read mark is ignored once history it covered was deleted", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({

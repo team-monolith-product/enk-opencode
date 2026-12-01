@@ -69,7 +69,9 @@ type Waiter = { stopped: boolean }
 // Everyone currently waiting on a session's run, how far the message table was (RunLink.lastRow)
 // when that run last read the session, and how far it was when someone last called loop() to have
 // the session answered. Lives only while someone waits, so nothing accumulates per session.
-type Watch = { waiters: Set<Waiter>; readAt: number; wantedAt: number }
+// read: ids the run's last read returned — a prompt stored while that read was in flight is past readAt
+// yet was read.
+type Watch = { waiters: Set<Waiter>; readAt: number; read: ReadonlySet<string>; wantedAt: number }
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -1687,8 +1689,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             const readAt = readMark.row
             let msgs = yield* Effect.promise(() => MessageV2.filterCompacted(MessageV2.stream(sessionID)))
             state.lastRead.set(sessionID, readMark)
+            const readIDs = new Set<string>(msgs.map((msg) => msg.info.id))
             const watch = state.watches.get(sessionID)
-            if (watch) watch.readAt = readAt
+            if (watch) {
+              watch.readAt = readAt
+              watch.read = readIDs
+            }
 
             const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = MessageV2.latest(msgs)
 
@@ -1712,7 +1718,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const run = anchor
               // Only what this step's read holds: a prompt stored while the read was in flight waits for the
               // step that reads it.
-              const read = { row: readAt, ids: new Set<string>(msgs.map((msg) => msg.info.id)) }
+              const read = { row: readAt, ids: readIDs }
               const found = RunLink.arrivals(sessionID, Math.max(run.row, scanned), read)
               scanned = found.last
               for (const id of found.ids) {
@@ -1953,6 +1959,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const watch = s.watches.get(id) ?? {
           waiters: new Set<Waiter>(),
           readAt: Number.POSITIVE_INFINITY,
+          read: new Set<string>(),
           wantedAt: 0,
         }
         s.watches.set(id, watch)
@@ -1970,7 +1977,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // 중지는 답이 생기기 전에 걸릴 수도 있어서, 결과 메시지의 오류만으로는 중지를 알아볼 수 없다.
           // unread() 는 동기라 그 사이에 중지가 끼어들 틈은 없다.
           // RunLink.unread() is synchronous, so no stop can slip in between this check and the re-run.
-          if (me.stopped || !RunLink.unread(id, watch.readAt, watch.wantedAt)) return result
+          if (me.stopped || !RunLink.unread(id, { row: watch.readAt, ids: watch.read }, watch.wantedAt)) return result
           log.info("answering a prompt the finished run never read", { sessionID: id })
           return yield* getRunner(s.runners, id).ensureRunning(runLoop(id))
         }).pipe(

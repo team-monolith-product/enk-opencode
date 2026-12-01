@@ -869,9 +869,17 @@ export namespace Doc {
   // SessionPrompt·Bus 가 "No context found for instance" 로 실패한다. 이때는 세션의 폴더로 컨텍스트를 만든다.
   function send(row: SubmitRow) {
     if (bound()) return dispatch(row)
-    void Session.get(row.session_id)
-      .then((session) => Instance.provide({ directory: session.directory, fn: () => dispatch(row) }))
-      .catch((err) => Log.Default.error("vote send", { err }))
+    inSession(row.session_id, () => dispatch(row)).catch((err) => Log.Default.error("vote send", { err }))
+  }
+
+  // Runs fn in the session's own instance from outside any instance context. If that instance does not
+  // exist yet, it is created here and cached for every later request, so boot it the way a request would:
+  // without InstanceBootstrap it never runs recover(), never sees the session run, and treats every stop as
+  // idle from then on. Imported lazily — bootstrap imports this module.
+  async function inSession(sessionID: SessionID, fn: () => unknown) {
+    const session = await Session.get(sessionID)
+    const { InstanceBootstrap } = await import("@/project/bootstrap")
+    return Instance.provide({ directory: session.directory, init: InstanceBootstrap, fn })
   }
 
   function dispatch(row: SubmitRow) {
@@ -1162,9 +1170,7 @@ export namespace Doc {
    * recorded stop predates that record and is never replayed.
    */
   const dropIsNews = (row: SubmitRow) =>
-    droppedByStop(row) &&
-    !!row.cancelled_by_submit &&
-    latest(row.session_id, row.target_id, row.cancelled_by_submit)
+    droppedByStop(row) && !!row.cancelled_by_submit && latest(row.session_id, row.target_id, row.cancelled_by_submit)
 
   function recent(sessionID: SessionID, targetID: string, actorID: ActorID, now = Date.now()) {
     const rows = Database.use((db) =>
@@ -1821,10 +1827,7 @@ export namespace Doc {
           .select()
           .from(DocSubmitTable)
           .where(
-            and(
-              eq(DocSubmitTable.session_id, stop.sessionID),
-              eq(DocSubmitTable.cancelled_by_submit, stop.submitID),
-            ),
+            and(eq(DocSubmitTable.session_id, stop.sessionID), eq(DocSubmitTable.cancelled_by_submit, stop.submitID)),
           )
           .all(),
       )
@@ -1878,11 +1881,9 @@ export namespace Doc {
       // the request's), close it from the session's own instance instead — the peer is then told it closed.
       if (bound()) closeStaleStops(input.sessionID)
       else
-        void Session.get(input.sessionID)
-          .then((session) =>
-            Instance.provide({ directory: session.directory, fn: () => closeStaleStops(input.sessionID) }),
-          )
-          .catch((err) => Log.Default.warn("stale stop close", { err: String(err) }))
+        inSession(input.sessionID, () => closeStaleStops(input.sessionID)).catch((err) =>
+          Log.Default.warn("stale stop close", { err: String(err) }),
+        )
       return connect({
         sessionID: input.sessionID,
         targetID: input.docID,
