@@ -456,10 +456,6 @@ export const dict = {
   "prompt.action.send": "전송",
   "prompt.action.stop": "중지",
   "prompt.action.queue": "대기열에 추가",
-  "prompt.action.expandView": "크게 보기",
-  "prompt.action.collapseView": "작게 보기",
-  "prompt.action.docAutoExpand": "자동 확대",
-  "prompt.action.docAutoExpandHint": "켜면 입력창을 클릭할 때 자동으로 커져요",
   "prompt.action.docAutoConsent": "자동 동의",
   "prompt.action.docAutoConsentHint": "켜면 팀원의 전송·답변·중지 요청에 내가 바로 동의해요. 초기화·되돌리기는 직접 동의해야 해요",
   "prompt.toast.pasteUnsupported.title": "지원되지 않는 첨부 파일",
@@ -1219,4 +1215,7 @@ export const dict = {
   "docSubmit.toast.requestFailed": "전송 동의 요청 실패",
   "docSubmit.toast.stopRequestFailed": "중지 동의 요청 실패",
   "docSubmit.toast.clearRequestFailed": "대화 초기화 동의 요청 실패",
+  "docSubmit.toast.voteInProgress": "진행 중인 투표가 있습니다. 투표가 끝난 뒤 다시 보내 주세요.",
+  "docSubmit.toast.supersededByStop": "중지 요청으로 전송이 취소되었습니다",
+  "docSubmit.toast.supersededByStop.description": "보내려던 내용은 입력창에 그대로 남아 있습니다.",
 }

@@ -480,10 +480,6 @@ export const dict = {
   "prompt.action.send": "Send",
   "prompt.action.stop": "Stop",
   "prompt.action.queue": "Add to queue",
-  "prompt.action.expandView": "View larger",
-  "prompt.action.collapseView": "Collapse",
-  "prompt.action.docAutoExpand": "Auto-expand",
-  "prompt.action.docAutoExpandHint": "When on, the input grows automatically as you type",
   "prompt.action.docAutoConsent": "Auto-agree",
   "prompt.action.docAutoConsentHint": "When on, you agree to your teammates' send, answer, and stop requests right away. Reset and rollback still need your own approval",
 
@@ -1313,4 +1309,7 @@ export const dict = {
   "docSubmit.toast.requestFailed": "Could not ask for consent",
   "docSubmit.toast.stopRequestFailed": "Could not ask for consent to stop",
   "docSubmit.toast.clearRequestFailed": "Could not ask for consent to reset",
+  "docSubmit.toast.supersededByStop": "Send cancelled for a stop request",
+  "docSubmit.toast.supersededByStop.description": "What you were sending is still in the input.",
+  "docSubmit.toast.voteInProgress": "Another vote is in progress. Send again once it ends.",
 }
