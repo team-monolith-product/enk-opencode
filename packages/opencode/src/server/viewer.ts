@@ -24,13 +24,21 @@ export namespace Viewer {
   const marked = new WeakSet<Request>()
 
   const SOCKETS = [
-    /^\/doc\/[^/]+\/connect$/,
-    /^\/session\/[^/]+\/prompt-doc\/submit\/connect$/,
-    /^\/session\/[^/]+\/question\/submit\/connect$/,
-    /^\/session\/[^/]+\/question\/draft\/connect$/,
+    /^\/doc\/[^/]+\/connect$/i,
+    /^\/session\/[^/]+\/prompt-doc\/submit\/connect$/i,
+    /^\/session\/[^/]+\/question\/submit\/connect$/i,
+    /^\/session\/[^/]+\/question\/draft\/connect$/i,
   ]
 
-  const HIDDEN = [/^\/pty(\/|$)/, /^\/env-file\/[^/]+\/value$/, /^\/provider\/auth$/, /^\/auth(\/|$)/, /^\/tui(\/|$)/]
+  const HIDDEN = [
+    /^\/pty(\/|$)/i,
+    /^\/env-file\/[^/]+\/value$/i,
+    /^\/provider\/auth$/i,
+    /^\/auth(\/|$)/i,
+    /^\/tui(\/|$)/i,
+    /^\/find$/i,
+    /^\/github\/repositories$/i,
+  ]
 
   const SECRET_FIELDS = new Set(["apiKey", "key", "token", "secret", "password", "authorization"])
   const SECRET_MAPS = new Set(["headers", "environment"])
@@ -133,7 +141,7 @@ export namespace Viewer {
       path: prefix() || "/",
       httpOnly: true,
       sameSite: "Lax",
-      secure: c.req.url.startsWith("https"),
+      secure: c.req.url.startsWith("https") || c.req.header("x-forwarded-proto") === "https",
       maxAge: MAX_AGE_MS / 1000,
     })
     log.info("viewer entered", { viewer: info.id })

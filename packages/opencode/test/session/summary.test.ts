@@ -118,3 +118,29 @@ describe("SessionSummary.diff", () => {
     })
   })
 })
+
+describe("SessionSummary.conceal", () => {
+  test(".env 계열 파일은 값을 가리고 이름은 남긴다", () => {
+    const item = SessionSummary.conceal({
+      file: "app/.env.local",
+      before: "OPENAI_API_KEY=sk-old\n",
+      after: "OPENAI_API_KEY=sk-new\nDEBUG=1\n",
+      patch: "-OPENAI_API_KEY=sk-old\n+OPENAI_API_KEY=sk-new",
+      additions: 2,
+      deletions: 1,
+      status: "modified",
+    })
+
+    expect(JSON.stringify(item)).not.toContain("sk-")
+    expect(item.after).toContain("OPENAI_API_KEY=")
+    expect(item.after).toContain("DEBUG=")
+    expect(item.additions).toBe(2)
+  })
+
+  test("일반 파일과 .env.example 은 그대로 둔다", () => {
+    const plain = { file: ".env.example", before: "A=1", after: "A=2", additions: 1, deletions: 1 }
+    expect(SessionSummary.conceal(plain)).toBe(plain)
+    const code = { file: "src/env.ts", before: "a", after: "b", additions: 1, deletions: 1 }
+    expect(SessionSummary.conceal(code)).toBe(code)
+  })
+})

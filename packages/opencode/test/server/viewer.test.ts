@@ -85,6 +85,11 @@ describe("Viewer.auth", () => {
     expect((await call("/pty")).status).toBe(403)
     expect((await call("/env-file/OPENAI_API_KEY/value")).status).toBe(403)
     expect((await call("/provider/auth")).status).toBe(403)
+    expect((await call("/find?pattern=KEY")).status).toBe(403)
+    expect((await call("/github/repositories")).status).toBe(403)
+    expect((await call("/PTY")).status).toBe(403)
+    expect((await call("/env-file/A/%76alue")).status).toBe(403)
+    expect((await call("/find/file?query=a")).status).toBe(200)
   })
 
   test("관전 세션의 웹소켓은 관전용 채널만 열린다", async () => {
