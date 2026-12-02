@@ -1,0 +1,36 @@
+import { afterEach, describe, expect, mock, test } from "bun:test"
+import { renewViewer, VIEWER_RENEW_MS } from "./viewer-renew"
+
+const original = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = original
+})
+
+describe("renewViewer", () => {
+  test("같은 출처의 viewer/renew 를 쿠키와 함께 부른다", async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return new Response("{}")
+    }) as unknown as typeof fetch
+
+    await renewViewer("https://opencode.example/user/team/")
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe("https://opencode.example/user/team/viewer/renew")
+    expect(calls[0].init?.credentials).toBe("same-origin")
+  })
+
+  test("실패해도 던지지 않는다", async () => {
+    globalThis.fetch = mock(async () => {
+      throw new Error("offline")
+    }) as unknown as typeof fetch
+
+    expect(await renewViewer("https://opencode.example/user/team/")).toBeUndefined()
+  })
+
+  test("쿠키 수명(30분)보다 짧은 주기로 연장한다", () => {
+    expect(VIEWER_RENEW_MS).toBeLessThan(30 * 60 * 1000)
+  })
+})

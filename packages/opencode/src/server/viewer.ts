@@ -16,6 +16,7 @@ export namespace Viewer {
 
   export const QUERY = "viewer_ticket"
   const COOKIE = "opencode-viewer-session"
+  export const RENEW_PATH = "/viewer/renew"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
@@ -180,6 +181,16 @@ export namespace Viewer {
     return c.redirect(`${prefix()}${path}${url.search}`)
   }
 
+  function issue(c: Context, value: string) {
+    setCookie(c, COOKIE, value, {
+      path: prefix() || "/",
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: c.req.url.startsWith("https") || c.req.header("x-forwarded-proto") === "https",
+      maxAge: MAX_AGE_MS / 1000,
+    })
+  }
+
   async function enter(c: Context, ticket: string): Promise<Response> {
     if (c.req.method !== "GET") return c.text("Forbidden", 403)
     if (c.req.header("sec-fetch-dest") !== "iframe") return c.text("Forbidden", 403)
@@ -193,13 +204,7 @@ export namespace Viewer {
       return c.text("Forbidden", 403)
     }
 
-    setCookie(c, COOKIE, value, {
-      path: prefix() || "/",
-      httpOnly: true,
-      sameSite: "Lax",
-      secure: c.req.url.startsWith("https") || c.req.header("x-forwarded-proto") === "https",
-      maxAge: MAX_AGE_MS / 1000,
-    })
+    issue(c, value)
     checks.set(info.id, { ok: true, at: Date.now() })
     log.info("viewer entered", { viewer: info.id })
     return strip(c, true)
@@ -221,6 +226,12 @@ export namespace Viewer {
 
       marked.add(c.req.raw)
       HubActivity.untrack(c.req.raw)
+      if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
+        const value = seal(info)
+        if (!value) return c.json({ error: "readonly viewer" }, 403)
+        issue(c, value)
+        return c.json({ ok: true })
+      }
       const directory = c.req.query("directory") || c.req.header("x-opencode-directory")
       const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
       if (!allowed(c.req.method, relative(c.req.path), !!c.req.header("upgrade")) || !scoped(directory, workspace)) {

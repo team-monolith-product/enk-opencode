@@ -178,6 +178,26 @@ describe("Viewer.auth", () => {
     expect(seen.length).toBe(before)
   })
 
+  test("관전 중이면 /viewer/renew 로 화면 이동 없이 쿠키를 연장한다", async () => {
+    const { cookie } = await enter()
+    const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=")
+
+    const anon = await app().request(Viewer.RENEW_PATH)
+    expect(anon.headers.get("set-cookie")).toBeNull()
+    expect(await anon.json()).toEqual({ viewer: false })
+
+    expect((await app().request(Viewer.RENEW_PATH, { method: "POST", headers: { cookie } })).status).toBe(403)
+  })
+
+  test("만료된 관전 쿠키로는 연장할 수 없다", async () => {
+    const stale = Viewer.seal({ id: "op", name: "운영자" }, Date.now() - Viewer.MAX_AGE_MS - 1)!
+    const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie: `opencode-viewer-session=${stale}` } })
+    expect(res.headers.get("set-cookie")).toBeNull()
+    expect(await res.json()).toEqual({ viewer: false })
+  })
+
   test("운영자 권한이 빠지면 재확인 주기 뒤에 관전이 막힌다", async () => {
     const { cookie } = await enter()
     operators.delete("op")
@@ -185,6 +205,9 @@ describe("Viewer.auth", () => {
     expect(await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)).toBe(false)
     const res = await app().request("/session", { headers: { cookie } })
     expect(res.status).toBe(403)
+    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
+    expect(renew.status).toBe(403)
+    expect(renew.headers.get("set-cookie")).toContain("Max-Age=0")
   })
 
   test("티켓 입장은 iframe 안의 GET 으로만 받는다", async () => {

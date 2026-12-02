@@ -46,6 +46,7 @@ import { SettingsProvider } from "@/context/settings"
 import { TerminalProvider } from "@/context/terminal"
 import { ProjectSummaryBridge } from "@/components/project-summary-bridge"
 import { InitialPlanBridge } from "@/components/initial-plan-bridge"
+import { ViewerRenew } from "@/components/viewer-renew"
 import DirectoryLayout from "@/pages/directory-layout"
 import Layout from "@/pages/layout"
 import { ErrorPage } from "./pages/error"
@@ -346,6 +347,7 @@ export function AppInterface(props: {
     >
       <ProjectSummaryBridge />
       <InitialPlanBridge />
+      <ViewerRenew />
       <ConnectionGate disableHealthCheck={props.disableHealthCheck}>
         <ServerKey>
           <GlobalSDKProvider>
