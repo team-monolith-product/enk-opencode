@@ -3,9 +3,12 @@ import { createHmac, timingSafeEqual } from "node:crypto"
 import { getCookie, setCookie } from "hono/cookie"
 import z from "zod"
 import { Rails } from "../enk/rails"
+import { ServeTargets } from "../enk/serve-targets"
 import { Flag } from "../flag/flag"
+import { Filesystem } from "../util/filesystem"
 import { Log } from "../util/log"
 import { HubActivity } from "./hub-activity"
+import { HubAuth } from "./hub-auth"
 
 export namespace Viewer {
   const log = Log.create({ service: "viewer" })
@@ -43,7 +46,7 @@ export namespace Viewer {
   }
 
   export function allowed(method: string, path: string, upgrade: boolean): boolean {
-    if (upgrade) return SOCKETS.some((rule) => rule.test(path))
+    if (upgrade) return method === "GET" && SOCKETS.some((rule) => rule.test(path))
     if (method !== "GET" && method !== "HEAD") return false
     return !HIDDEN.some((rule) => rule.test(path))
   }
@@ -56,6 +59,26 @@ export namespace Viewer {
     const base = prefix()
     if (base && (path === base || path.startsWith(base + "/"))) return path.slice(base.length) || "/"
     return path
+  }
+
+  function decode(value: string): string {
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+
+  function roots(): string[] {
+    const dirs = [ServeTargets.project()?.dir, ServeTargets.tutorial()?.dir].filter((dir): dir is string => !!dir)
+    return (dirs.length ? dirs : [process.cwd()]).map((dir) => Filesystem.resolve(dir))
+  }
+
+  export function scoped(directory: string | undefined, workspace: string | undefined): boolean {
+    if (workspace) return false
+    if (!directory) return true
+    const dir = Filesystem.resolve(decode(directory))
+    return roots().some((root) => Filesystem.contains(root, dir))
   }
 
   function secret(): string | undefined {
@@ -112,7 +135,21 @@ export namespace Viewer {
     }
   }
 
+  function strip(c: Context, readonly: boolean): Response {
+    const url = new URL(c.req.url)
+    url.searchParams.delete(QUERY)
+    if (readonly) url.searchParams.set("readonly", "true")
+    const path = "/" + relative(c.req.path).replace(/^\/+/, "")
+    return c.redirect(`${prefix()}${path}${url.search}`)
+  }
+
   async function enter(c: Context, ticket: string): Promise<Response> {
+    if (c.req.method !== "GET") return c.text("Forbidden", 403)
+    const dest = c.req.header("sec-fetch-dest")
+    if (dest && dest !== "iframe") return c.text("Forbidden", 403)
+    if (open(getCookie(c, COOKIE))) return strip(c, true)
+    if (HubAuth.hasSession(c)) return strip(c, false)
+
     const info = await verify(ticket)
     const value = info && seal(info)
     if (!info || !value) return c.text("Forbidden", 403)
@@ -125,12 +162,7 @@ export namespace Viewer {
       maxAge: MAX_AGE_MS / 1000,
     })
     log.info("viewer entered", { viewer: info.id })
-
-    const url = new URL(c.req.url)
-    url.searchParams.delete(QUERY)
-    url.searchParams.set("readonly", "true")
-    const path = "/" + relative(c.req.path).replace(/^\/+/, "")
-    return c.redirect(`${prefix()}${path}${url.search}`)
+    return strip(c, true)
   }
 
   export function auth(): MiddlewareHandler {
@@ -144,7 +176,9 @@ export namespace Viewer {
 
       marked.add(c.req.raw)
       HubActivity.untrack(c.req.raw)
-      if (!allowed(c.req.method, relative(c.req.path), !!c.req.header("upgrade"))) {
+      const directory = c.req.query("directory") || c.req.header("x-opencode-directory")
+      const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
+      if (!allowed(c.req.method, relative(c.req.path), !!c.req.header("upgrade")) || !scoped(directory, workspace)) {
         return c.json({ error: "readonly viewer" }, 403)
       }
       return next()

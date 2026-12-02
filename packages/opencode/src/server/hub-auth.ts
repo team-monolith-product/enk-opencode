@@ -41,6 +41,11 @@ export namespace HubAuth {
   // AIDEV-NOTE: in-memory 세션 캐시. pod 재시작 시 초기화되며, Hub OAuth 재인증이 발생한다.
   const sessions = new Map<string, Session>()
 
+  export function hasSession(c: Context): boolean {
+    const sid = getCookie(c, COOKIE)
+    return !!sid && sessions.has(sid)
+  }
+
   export function enabled(): boolean {
     return !!(Flag.JUPYTERHUB_API_URL && Flag.JUPYTERHUB_API_TOKEN && Flag.JUPYTERHUB_USER)
   }
@@ -82,7 +87,7 @@ export namespace HubAuth {
       const res = await fetch(api("/oauth2/token"), {
         method: "POST",
         headers: {
-          "Authorization": `token ${Flag.JUPYTERHUB_API_TOKEN}`,
+          Authorization: `token ${Flag.JUPYTERHUB_API_TOKEN}`,
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({

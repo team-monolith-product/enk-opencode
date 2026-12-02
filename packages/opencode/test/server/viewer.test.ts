@@ -124,6 +124,46 @@ describe("Viewer.auth", () => {
     expect(Viewer.open(value, now + Viewer.MAX_AGE_MS + 1)).toBeUndefined()
   })
 
+  test("관전 세션은 팀 작업 폴더 밖을 기준 폴더로 쓸 수 없다", async () => {
+    const { cookie } = await enter()
+    const call = (url: string, headers: Record<string, string> = {}) =>
+      app().request(url, { headers: { cookie, ...headers } })
+
+    expect((await call("/file/content?path=environ&directory=%2Fproc%2Fself")).status).toBe(403)
+    expect((await call("/file/content?path=a", { "x-opencode-directory": encodeURIComponent("/etc") })).status).toBe(
+      403,
+    )
+    expect((await call(`/file/content?path=a&directory=${encodeURIComponent(process.cwd() + "/..")}`)).status).toBe(403)
+    expect((await call("/session?workspace=w1")).status).toBe(403)
+    expect((await call("/session", { "x-opencode-workspace": "w1" })).status).toBe(403)
+    expect((await call(`/file/content?path=a&directory=${encodeURIComponent(process.cwd())}`)).status).toBe(200)
+    expect((await call("/file/content?path=a")).status).toBe(200)
+  })
+
+  test("이미 관전 중이면 티켓을 다시 검증하지 않고 주소에서만 뺀다", async () => {
+    const { cookie } = await enter()
+    const before = seen.length
+    const res = await app().request("/session/abc?viewer_ticket=used", { headers: { cookie } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get("location")).not.toContain("viewer_ticket")
+    expect(seen.length).toBe(before)
+  })
+
+  test("티켓 입장은 iframe 안의 GET 으로만 받는다", async () => {
+    const before = seen.length
+    expect((await app().request("/?viewer_ticket=good", { method: "POST" })).status).toBe(403)
+    expect((await app().request("/?viewer_ticket=good", { headers: { "sec-fetch-dest": "document" } })).status).toBe(
+      403,
+    )
+    expect(seen.length).toBe(before)
+    expect((await app().request("/?viewer_ticket=good", { headers: { "sec-fetch-dest": "iframe" } })).status).toBe(302)
+  })
+
+  test("웹소켓 업그레이드도 GET 일 때만 통과한다", () => {
+    expect(Viewer.allowed("GET", "/doc/d1/connect", true)).toBe(true)
+    expect(Viewer.allowed("POST", "/doc/d1/connect", true)).toBe(false)
+  })
+
   test("// 로 시작하는 경로로 들어와도 같은 호스트로만 보낸다", async () => {
     const res = await app().request("//evil.example/x?viewer_ticket=good")
     expect(res.status).toBe(302)
