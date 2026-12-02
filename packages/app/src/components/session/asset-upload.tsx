@@ -16,9 +16,8 @@ import {
   assetRelativePath,
   assetSubtree,
   deleteAsset,
-  deleteProjectFile,
+  deleteAllFiles,
   isAssetPath,
-  isProtectedPath,
   pickedFromDataTransfer,
   pickedFromInput,
   uploadAssets,
@@ -165,19 +164,10 @@ export function createAssetUpload(options?: { onDeleted?: (path?: string) => voi
   }
 
   /**
-   * Every node except the folders the workspace itself depends on (`.git`, `.opencode`) can be
-   * deleted from the tree. Upload-folder nodes go through the asset API, everything else through
-   * the project file API.
+   * Per-file delete stays limited to the upload folder. The file tree renders the whole project, and
+   * the only way to remove anything else from here is "delete all".
    */
-  const deletable = (node: FileNode) => !isProtectedPath(node.path)
-
-  const refreshParent = (nodePath: string) => {
-    const parts = nodePath.split("/")
-    parts.pop()
-    const parent = parts.join("/")
-    if (parent && !file.tree.state(parent)?.loaded) return
-    void file.tree.refresh(parent)
-  }
+  const deletable = (node: FileNode) => isAssetPath(node.path)
 
   const removeNow = async (relative: string, label: string) => {
     const ok = await deleteAsset({ client: sdk.client, directory: sdk.directory, relative })
@@ -195,19 +185,8 @@ export function createAssetUpload(options?: { onDeleted?: (path?: string) => voi
    * the upload folder itself, which is "delete everything") asks first, because the row gives no
    * hint of how much is underneath it.
    */
-  const removeProject = async (node: FileNode) => {
-    const ok = await deleteProjectFile({ client: sdk.client, directory: sdk.directory, path: node.path })
-    refreshParent(node.path)
-    if (ok) options?.onDeleted?.(node.path)
-    showToast(
-      ok
-        ? { title: language.t("session.files.delete.done", { name: node.name }) }
-        : { title: language.t("common.requestFailed") },
-    )
-  }
-
   const removeEverything = async () => {
-    const ok = await deleteProjectFile({ client: sdk.client, directory: sdk.directory })
+    const ok = await deleteAllFiles({ client: sdk.client, directory: sdk.directory })
     if (ok) options?.onDeleted?.()
     // Re-listing the root drops every removed folder, and the entries cached under it, from the tree.
     void file.tree.refresh("")
@@ -230,16 +209,7 @@ export function createAssetUpload(options?: { onDeleted?: (path?: string) => voi
 
   const remove = async (node: FileNode) => {
     const relative = assetRelativePath(node.path)
-    if (relative === undefined) {
-      dialog.show(() => (
-        <AssetDeleteDialog
-          title={language.t("session.files.delete.confirm.title", { name: node.name })}
-          description={language.t("session.files.delete.confirm.body.project")}
-          onConfirm={() => removeProject(node)}
-        />
-      ))
-      return
-    }
+    if (relative === undefined) return
 
     if (node.type === "file") {
       await removeNow(relative, node.name)

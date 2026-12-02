@@ -804,7 +804,6 @@ export const dict = {
   "session.files.delete.confirm.title.all": "Delete everything?",
   "session.files.delete.confirm.body": "{{count}} files ({{size}}) will be deleted.",
   "session.files.delete.confirm.action": "Delete",
-  "session.files.delete.confirm.body.project": "You can restore it from version history, except .env, dependencies and files over 100 MB.",
   "session.files.deleteAll.label": "Delete all",
   "session.files.deleteAll.confirm.title": "Delete all files?",
   "session.files.deleteAll.confirm.body": "Every file in the workspace will be deleted except .git. You can restore the state before deleting from version history, except .env, dependencies and files over 100 MB.",
