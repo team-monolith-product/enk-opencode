@@ -1874,6 +1874,7 @@ export type Env = {
   aiModel?: string
   aiModelVariant?: string
   consentRequired?: boolean
+  sessionLimit?: number
 }
 
 export type EnvFileKeys = {
@@ -2138,6 +2139,8 @@ export type DocSubmitActor = {
   status: "pending" | "approved" | "left"
 }
 
+export type DocSubmitCancelReason = "stop"
+
 export type DocSubmit = {
   submitID: string
   sessionID: string
@@ -2149,6 +2152,7 @@ export type DocSubmit = {
   status: DocSubmitStatus
   actors: Array<DocSubmitActor>
   cancelledBy?: DocSubmitActor
+  cancelReason?: DocSubmitCancelReason
   timeoutMs: number
   expiresAt: number
   serverNow?: number
@@ -2160,6 +2164,7 @@ export type SessionActor = {
   userID?: string
   name: string
   color: string
+  autoConsent?: boolean
 }
 
 export type PromptCycleInput = {
@@ -5491,6 +5496,7 @@ export type SessionActorUpsertData = {
     userID?: string
     name?: string
     color?: string
+    autoConsent?: boolean
   }
   path: {
     sessionID: string

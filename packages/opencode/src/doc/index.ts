@@ -1,4 +1,4 @@
-import { eq, and, desc, inArray } from "drizzle-orm"
+import { eq, and, desc, inArray, ne, sql } from "drizzle-orm"
 import z from "zod"
 import { ulid } from "ulid"
 import { Bus } from "@/bus"
@@ -8,7 +8,9 @@ import { Question } from "@/question"
 import { QuestionID } from "@/question/schema"
 import { Session } from "@/session"
 import { SessionID } from "@/session/schema"
+import { SessionTable } from "@/session/session.sql"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionStatus } from "@/session/status"
 import { archiveSession } from "@/session/archive"
 import { HistorySync } from "@/enk/history-sync"
 import { Instance } from "@/project/instance"
@@ -19,6 +21,7 @@ import { fn } from "@/util/fn"
 import { Color } from "@/util/color"
 import { NamedError } from "@opencode-ai/util/error"
 import * as Room from "./room"
+import * as CycleRecorder from "./cycle-recorder"
 import { MSG_DOC, pack, unpack } from "./wire"
 import {
   DocAssetTable,
@@ -85,6 +88,7 @@ export namespace Doc {
       userID: z.string().optional(),
       name: z.string(),
       color: z.string(),
+      autoConsent: z.boolean().optional(),
     })
     .meta({ ref: "SessionActor" })
   export type ActorInfo = z.infer<typeof ActorInfo>
@@ -123,8 +127,8 @@ export namespace Doc {
   export type CycleInput = z.infer<typeof CycleInput>
 
   // A full AI run: the input prompt(s) through to one reply (or stop). Token/cost are the
-  // run's single total. `inputs` currently always holds exactly one item; it is an array to
-  // later support followup "steer" mode (several prompts in one run) — not implemented yet.
+  // run's single total. `inputs` holds the prompt that started the run, then every prompt that
+  // joined it while it ran (followup "steer", a consented send landing mid-run), in seq order.
   // docID lives per-input (inputs[].docID), not on the run.
   export const Cycle = z
     .object({
@@ -540,6 +544,9 @@ export namespace Doc {
     }),
   )
 
+  export const SubmitCancelReason = z.enum(["stop"]).meta({ ref: "DocSubmitCancelReason" })
+  export type SubmitCancelReason = z.infer<typeof SubmitCancelReason>
+
   export const SubmitState = z
     .object({
       submitID: SubmitID.zod,
@@ -556,6 +563,9 @@ export namespace Doc {
       status: SubmitStatus,
       actors: SubmitActorInfo.array(),
       cancelledBy: SubmitActorInfo.optional(),
+      // Why the server (not a participant) cancelled this vote, sent with the cancellation itself.
+      // 'stop': a stop vote took over a send waiting for consent while the AI ran.
+      cancelReason: SubmitCancelReason.optional(),
       timeoutMs: z.number(),
       expiresAt: z.number(),
       serverNow: z.number().optional(),
@@ -703,14 +713,26 @@ export namespace Doc {
     // Color is read live from SessionActorTable (the single source of truth shared with doc cursors /
     // question dock) rather than snapshotted into DocSubmitActorTable, so the "동의 전송" avatar always
     // matches the participant's current collaborative color.
+    const members = Database.use((db) =>
+      db.select().from(DocSubmitActorTable).where(eq(DocSubmitActorTable.submit_id, row.id)).all(),
+    )
     const colors = new Map(
       Database.use((db) =>
-        db.select().from(SessionActorTable).where(eq(SessionActorTable.session_id, row.session_id)).all(),
-      ).map((actor) => [actor.actor_id, actor.color]),
+        db
+          .select()
+          .from(SessionActorTable)
+          .where(
+            inArray(
+              SessionActorTable.actor_id,
+              members.map((item) => item.actor_id),
+            ),
+          )
+          .all(),
+      )
+        .sort((a, b) => Number(a.session_id === row.session_id) - Number(b.session_id === row.session_id))
+        .map((actor) => [actor.actor_id, actor.color]),
     )
-    const actors = Database.use((db) =>
-      db.select().from(DocSubmitActorTable).where(eq(DocSubmitActorTable.submit_id, row.id)).all(),
-    ).map((item) => ({
+    const actors = members.map((item) => ({
       actorID: item.actor_id,
       name: item.name,
       color: colors.get(item.actor_id) ?? color(item.actor_id),
@@ -734,15 +756,78 @@ export namespace Doc {
       status: SubmitStatus.parse(row.status),
       actors,
       cancelledBy: row.cancelled_by ? actors.find((item) => item.actorID === row.cancelled_by) : undefined,
+      cancelReason: SubmitCancelReason.safeParse(row.cancel_reason).data,
       timeoutMs: row.timeout_ms,
       expiresAt: row.expires_at,
       serverNow: Date.now(),
     }
   }
 
+  const TEAM = "team:"
+
+  const routes = new Map<string, string>()
+
+  function teamRoute(sessionID: string) {
+    const cached = routes.get(sessionID)
+    if (cached) return cached
+    const row = Database.use((db) =>
+      db
+        .select({ directory: SessionTable.directory })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID as SessionID))
+        .get(),
+    )
+    if (!row) return `${TEAM}${sessionID}`
+    const route = `${TEAM}${row.directory}`
+    routes.set(sessionID, route)
+    return route
+  }
+
+  function routeOf(sessionID: string, targetKind: string, targetID: string) {
+    return targetKind === "question" ? targetID : teamRoute(sessionID)
+  }
+
+  function rowRoute(row: SubmitRow) {
+    return routeOf(row.session_id, row.target_kind, row.target_id)
+  }
+
+  function pendingRows(route: string) {
+    if (!route.startsWith(TEAM)) {
+      return Database.use((db) =>
+        db
+          .select()
+          .from(DocSubmitTable)
+          .where(and(eq(DocSubmitTable.target_id, route), eq(DocSubmitTable.status, "pending")))
+          .all(),
+      )
+    }
+    const ids = Database.use((db) =>
+      db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(eq(SessionTable.directory, route.slice(TEAM.length)))
+        .all(),
+    ).map((item) => item.id)
+    if (ids.length === 0) return []
+    return Database.use((db) =>
+      db
+        .select()
+        .from(DocSubmitTable)
+        .where(
+          and(
+            inArray(DocSubmitTable.session_id, ids),
+            eq(DocSubmitTable.status, "pending"),
+            ne(DocSubmitTable.target_kind, "question"),
+          ),
+        )
+        .all(),
+    )
+  }
+
   function cast(type: SubmitEvent["type"], state: SubmitState) {
     const data = JSON.stringify({ type, state } satisfies SubmitEvent)
-    const set = peers.get(state.targetID)
+    const route = routeOf(state.sessionID, state.targetKind, state.targetID)
+    const set = peers.get(route)
     if (set) {
       const ids = new Set(state.actors.map((actor) => actor.actorID))
       set.forEach((peer) => {
@@ -750,7 +835,7 @@ export namespace Doc {
       })
     }
     // Spectators receive every state regardless of membership — they aren't in `state.actors`.
-    observers.get(state.targetID)?.forEach((peer) => peer.send(data))
+    observers.get(route)?.forEach((peer) => peer.send(data))
   }
 
   function done(id: SubmitID) {
@@ -784,9 +869,17 @@ export namespace Doc {
   // SessionPrompt·Bus 가 "No context found for instance" 로 실패한다. 이때는 세션의 폴더로 컨텍스트를 만든다.
   function send(row: SubmitRow) {
     if (bound()) return dispatch(row)
-    void Session.get(row.session_id)
-      .then((session) => Instance.provide({ directory: session.directory, fn: () => dispatch(row) }))
-      .catch((err) => Log.Default.error("vote send", { err }))
+    inSession(row.session_id, () => dispatch(row)).catch((err) => Log.Default.error("vote send", { err }))
+  }
+
+  // Runs fn in the session's own instance from outside any instance context. If that instance does not
+  // exist yet, it is created here and cached for every later request, so boot it the way a request would:
+  // without InstanceBootstrap it never runs recover(), never sees the session run, and treats every stop as
+  // idle from then on. Imported lazily — bootstrap imports this module.
+  async function inSession(sessionID: SessionID, fn: () => unknown) {
+    const session = await Session.get(sessionID)
+    const { InstanceBootstrap } = await import("@/project/bootstrap")
+    return Instance.provide({ directory: session.directory, init: InstanceBootstrap, fn })
   }
 
   function dispatch(row: SubmitRow) {
@@ -840,7 +933,7 @@ export namespace Doc {
         rotate(row)
         // Link the produced user message back to this submit so the recorder can resolve
         // the consenting actors (doc_submit_actor) when it records the cycle.
-        if (message?.info?.id)
+        if (message?.info?.id) {
           Database.use((db) =>
             db
               .update(DocSubmitTable)
@@ -848,6 +941,15 @@ export namespace Doc {
               .where(eq(DocSubmitTable.id, row.id))
               .run(),
           )
+          // A steer joins a run that is already going, so its answer can be recorded before this link
+          // lands — re-derive the cycle so its consent is not lost. Bookkeeping only: a failure here
+          // must neither undo the link above nor keep the consented prompt from running.
+          try {
+            Database.use((db) => CycleRecorder.refresh(db, message.info.id))
+          } catch (err) {
+            Log.Default.warn("cycle refresh failed", { submitID: row.id, err: String(err) })
+          }
+        }
         if (body.noReply === true) return
         return SessionPrompt.loop({ sessionID: row.session_id })
       })
@@ -879,25 +981,11 @@ export namespace Doc {
     return kind === "clear" || kind === "rollback"
   }
 
-  /** 이 세션에서 아직 결론 나지 않은 투표. 만료된 행은 여기서 정리하며 지나간다. */
-  function pending(sessionID: SessionID) {
-    const rows = Database.use((db) =>
-      db
-        .select()
-        .from(DocSubmitTable)
-        .where(and(eq(DocSubmitTable.session_id, sessionID), eq(DocSubmitTable.status, "pending")))
-        .all(),
-    )
-    for (const row of rows) {
-      const next = expire(row)
-      if (next.status !== "pending") continue
-      if (!timers.has(next.id)) schedule(next)
-      return next
-    }
-    return undefined
-  }
-
-  function active(sessionID: SessionID, targetID: string, actorID?: ActorID, targetKind?: SubmitTargetKind) {
+  /**
+   * 이 세션에서 아직 결론 나지 않은 투표들(종류·대상으로 좁힐 수 있다). 지나가며 마감이 지난 행은 만료시키고,
+   * 남은 행은 만료 타이머가 걸려 있는지 확인한다 — 타이머는 메모리에만 있어 재시작 뒤에는 이렇게 되살린다.
+   */
+  function pendingIn(sessionID: SessionID, filter: { kind?: SubmitTargetKind; targetID?: string } = {}) {
     const rows = Database.use((db) =>
       db
         .select()
@@ -905,22 +993,184 @@ export namespace Doc {
         .where(
           and(
             eq(DocSubmitTable.session_id, sessionID),
-            eq(DocSubmitTable.target_id, targetID),
             eq(DocSubmitTable.status, "pending"),
-            ...(targetKind ? [eq(DocSubmitTable.target_kind, targetKind)] : []),
+            ...(filter.kind ? [eq(DocSubmitTable.target_kind, filter.kind)] : []),
+            ...(filter.targetID ? [eq(DocSubmitTable.target_id, filter.targetID)] : []),
           ),
         )
         .all(),
     )
-    const state = rows
+    return rows
+      .map((row) => expire(row))
+      .filter((row) => row.status === "pending")
       .map((row) => {
-        const next = expire(row)
-        if (next.status === "pending" && !timers.has(next.id)) schedule(next)
-        return read(next)
+        if (!timers.has(row.id)) schedule(row)
+        return row
       })
-      .find((item) => item.status === "pending" && (!actorID || item.actors.some((actor) => actor.actorID === actorID)))
-    return state
   }
+
+  /** 이 세션에서 아직 결론 나지 않은 투표 하나. */
+  function pending(sessionID: SessionID) {
+    return pendingIn(sessionID)[0]
+  }
+
+  /** 이 세션에서 아직 결론 나지 않은 한 종류의 투표들. */
+  function pendingOf(sessionID: SessionID, kind: SubmitTargetKind) {
+    return pendingIn(sessionID, { kind })
+  }
+
+  /**
+   * 중지 투표에 밀려난 전송 투표를 취소한다. 취소한 사람은 중지를 요청한 사람으로, 취소한 투표는 그 중지 투표로
+   * 남긴다 — 다시 접속한 사람에게 "이 중지가 밀어낸 전송"을 시각 추론 없이 그대로 찾아 주기 위해서다.
+   */
+  function superseded(sessionID: SessionID, actorID: ActorID, stopID: SubmitID) {
+    close(pendingOf(sessionID, "doc"), actorID, { reason: "stop", by: stopID })
+  }
+
+  /**
+   * AI 가 스스로 끝나면 남은 중지 투표는 멈출 것이 없다. 그대로 두면 투표가 끝날 때까지(30초, 참가자가 들어올
+   * 때마다 연장) 새 전송이 막히므로 닫는다. 중지 투표는 어떻게 끝나든 창만 닫히고, 스스로 끝난 것과 중지된
+   * 것은 같은 결과라 사람이 따로 알 필요가 없다.
+   *
+   * 쉬는 상태가 되자마자 닫지는 않는다. 실행이 읽지 못한 프롬프트 때문에 곧바로 다시 도는 경우(SessionPrompt.loop
+   * 의 재실행)가 있어, 그 틈에 닫으면 팀이 멈추려던 AI 가 투표 없이 계속 돈다. 잠깐 기다려 그동안 다시 바빠지지
+   * 않았을 때만 닫는다.
+   */
+  const SETTLE_MS = 1_000
+  type Timer = { set: (fn: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
+  const realTimer: Timer = {
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  }
+  let settleTimer = realTimer
+
+  /**
+   * Run `fn` with the settle window driven by `timer` (a test firing it by hand instead of sleeping
+   * through real time). The real timer always comes back afterwards, even if `fn` throws, so one test
+   * cannot leave fake timers behind for the rest of the process.
+   */
+  export async function withSettleTimer<T>(timer: Timer, fn: () => Promise<T>) {
+    settleTimer = timer
+    try {
+      return await fn()
+    } finally {
+      settleTimer = realTimer
+    }
+  }
+
+  // 지금 AI 가 도는 세션: SessionStatus 가 들고 있는 "idle 아님"을 그 상태 이벤트로 따라 적은 것이다. SessionStatus 는
+  // Effect 로만 읽혀 동기인 create() 에서 물어볼 수 없어 사본을 두되, SessionStatus 와 똑같이 인스턴스(작업 디렉터리)
+  // 상태로 둔다 — 인스턴스가 내려가면 함께 사라지므로, 종료로 idle 이벤트를 못 낸 실행이 "도는 중"으로 남지 않는다.
+  // 프로세스가 막 떴을 때는 아무것도 돌고 있지 않다.
+  const running = Instance.state(() => new Set<string>())
+  const settling = new Map<string, unknown>()
+
+  /** Whether this module currently sees the session's AI as running (it follows status events). */
+  export function isRunning(sessionID: SessionID) {
+    return running().has(sessionID)
+  }
+
+  function track(sessionID: SessionID, busy: boolean) {
+    if (settling.has(sessionID)) settleTimer.clear(settling.get(sessionID))
+    settling.delete(sessionID)
+    if (busy) {
+      running().add(sessionID)
+      return
+    }
+    running().delete(sessionID)
+    // A busy event clears this timer above, so when it fires the session has stayed idle for the whole
+    // window — nothing to re-check (the callback runs outside any instance context anyway).
+    settling.set(
+      sessionID,
+      settleTimer.set(() => {
+        settling.delete(sessionID)
+        close(pendingOf(sessionID, "stop"), null)
+      }, SETTLE_MS),
+    )
+  }
+
+  /**
+   * 멈출 AI 가 없는데 남은 중지 투표를 닫는다. 보통은 track() 이 AI 가 쉰 뒤 닫지만, 서버가 재시작하거나 인스턴스가
+   * 내려가면 그 쉼 이벤트가 다시 오지 않아, 투표가 만료될 때까지 모두의 전송을 막고 다시 접속하는 사람마다 멈출
+   * 것 없는 중지 창을 띄운다. 돌고 있지도, 막 쉬어 정리를 기다리는 중(settling)도 아니면 그 투표는 멈출 것이 없다
+   * — 정리 중인 세션은 곧바로 다시 돌 수 있어(SessionPrompt.loop 의 재실행) 그 투표가 아직 필요하다.
+   * "돌고 있는가"는 인스턴스 상태라 인스턴스 컨텍스트 안에서만 물을 수 있다.
+   *
+   * 같은 폴더의 팀 대화 전체를 본다. 동의 창은 팀이 함께 쓰고, 다른 대화에 남은 투표도 이 대화의 새 투표를 막기
+   * 때문이다(create 의 팀 단위 검사). 중지는 대화마다 자기 AI 를 멈추는 것이라, 남았는지는 그 대화의 실행으로 판단한다.
+   */
+  function closeStaleStops(sessionID: SessionID) {
+    const stale = pendingRows(teamRoute(sessionID))
+      .filter((row) => row.target_kind === "stop")
+      .filter((row) => !running().has(row.session_id) && !settling.has(row.session_id))
+      .map((row) => expire(row))
+      .filter((row) => row.status === "pending")
+    close(stale, null)
+  }
+
+  /**
+   * Cancel pending votes on the server's own initiative. `reason` travels with the cancellation so a
+   * client can tell people why their vote ended, instead of guessing from what happened around it;
+   * `by` is the vote that caused it (the stop vote, for reason 'stop').
+   */
+  function close(rows: SubmitRow[], actorID: ActorID | null, cause?: { reason: SubmitCancelReason; by: SubmitID }) {
+    for (const row of rows) {
+      const item = Database.use((db) =>
+        db
+          .update(DocSubmitTable)
+          .set({
+            status: "cancelled",
+            cancelled_by: actorID,
+            cancel_reason: cause?.reason ?? null,
+            cancelled_by_submit: cause?.by ?? null,
+            time_updated: Date.now(),
+          })
+          .where(and(eq(DocSubmitTable.id, row.id), eq(DocSubmitTable.status, "pending")))
+          .returning()
+          .get(),
+      )
+      if (!item) continue
+      done(item.id)
+      cast("cancelled", read(item))
+    }
+  }
+
+  function active(sessionID: SessionID, targetID: string, actorID?: ActorID, targetKind?: SubmitTargetKind) {
+    return pendingIn(sessionID, { kind: targetKind, targetID })
+      .map((row) => read(row))
+      .find((item) => !actorID || item.actors.some((actor) => actor.actorID === actorID))
+  }
+
+  /** A send vote the server cancelled because a stop vote took it over. */
+  const droppedByStop = (row: SubmitRow) =>
+    row.target_kind === "doc" && row.status === "cancelled" && row.cancel_reason === "stop"
+
+  /** Whether no vote was started on this prompt after the given one (insertion order, not time). */
+  function latest(sessionID: SessionID, targetID: string, submitID: SubmitID) {
+    return !Database.use((db) =>
+      db
+        .select({ id: DocSubmitTable.id })
+        .from(DocSubmitTable)
+        .where(
+          and(
+            eq(DocSubmitTable.session_id, sessionID),
+            eq(DocSubmitTable.target_id, targetID),
+            sql`rowid > (select rowid from ${DocSubmitTable} where ${DocSubmitTable.id} = ${submitID})`,
+          ),
+        )
+        .get(),
+    )
+  }
+
+  /**
+   * A dropped send is still news to a reconnecting peer only while the stop vote that dropped it is the
+   * latest vote on the prompt — latest among all votes there, not just the ones the peer was in, since a
+   * stop can pass without a peer that was offline. Once a vote is started after that stop, the drop is old
+   * news (the peer was told when it happened, or the newer vote is what matters now). A drop with no
+   * recorded stop predates that record and is never replayed.
+   */
+  const dropIsNews = (row: SubmitRow) =>
+    droppedByStop(row) && !!row.cancelled_by_submit && latest(row.session_id, row.target_id, row.cancelled_by_submit)
 
   function recent(sessionID: SessionID, targetID: string, actorID: ActorID, now = Date.now()) {
     const rows = Database.use((db) =>
@@ -935,7 +1185,7 @@ export namespace Doc {
       if (row.status === "pending") continue
       if (row.time_updated < now - REPLAY_WINDOW) return
       const state = read(row)
-      if (state.actors.some((actor) => actor.actorID === actorID)) return state
+      if (state.actors.some((actor) => actor.actorID === actorID)) return { row, state }
     }
     return
   }
@@ -991,7 +1241,7 @@ export namespace Doc {
       schedule(next)
       // 재시작 뒤 다시 접속하지 않은 참여자는 퇴장과 같다. 유예 시간 안에 돌아오면 그대로 남는다.
       const now = Date.now()
-      for (const actor of read(next).actors) scheduleLeave(next.target_id, actor.actorID, now)
+      for (const actor of read(next).actors) scheduleLeave(rowRoute(next), actor.actorID, now)
     }
     // GC a question's shared draft/presence when it resolves outside the vote path (e.g. the AI
     // tool times out, or a solo participant auto-replies). The vote path GCs in send() directly.
@@ -999,30 +1249,53 @@ export namespace Doc {
     Bus.subscribe(Question.Event.Rejected, async (event) => questionDraftReset(String(event.properties.requestID)))
     // 값 요청이 닫히면 초안을 즉시 지운다. 여기 남은 값이 나중에 접속한 사람에게 흘러가면 안 된다.
     Bus.subscribe(EnvRequest.Event.Resolved, async (event) => envDraftReset(String(event.properties.requestID)))
+    Bus.subscribe(SessionStatus.Event.Status, async (event) => {
+      track(event.properties.sessionID, event.properties.status.type !== "idle")
+    })
   }
 
   function actorNames(sessionID: SessionID, ids: ActorID[], names?: Record<string, string>) {
     const actors = Database.use((db) =>
-      db.select().from(SessionActorTable).where(eq(SessionActorTable.session_id, sessionID)).all(),
+      db.select().from(SessionActorTable).where(inArray(SessionActorTable.actor_id, ids)).all(),
     )
+    const named = (id: ActorID) =>
+      actors.find((actor) => actor.actor_id === id && actor.session_id === sessionID) ??
+      actors.find((actor) => actor.actor_id === id)
     return ids.map((id) => {
       const provided = names?.[id] ? cap(names[id]!) : ""
       if (provided) return { actorID: id, name: provided }
       return {
         actorID: id,
-        name: actors.find((actor) => actor.actor_id === id)?.name ?? fallback(id),
+        name: named(id)?.name ?? fallback(id),
       }
     })
   }
 
-  function targets(targetID: string, actorID: ActorID) {
+  function autoKind(kind: string) {
+    return kind === "doc" || kind === "question" || kind === "stop"
+  }
+
+  function autoActors(ids: ActorID[]) {
+    if (ids.length === 0) return new Set<ActorID>()
+    return new Set(
+      Database.use((db) =>
+        db
+          .select({ actorID: SessionActorTable.actor_id })
+          .from(SessionActorTable)
+          .where(and(inArray(SessionActorTable.actor_id, ids), eq(SessionActorTable.auto_consent, true)))
+          .all(),
+      ).map((row) => row.actorID),
+    )
+  }
+
+  function targets(route: string, actorID: ActorID) {
     // Connected submit peers are the single source of truth for the initial member set (same set as
     // cast()/leave()). Membership is dynamic from here on — join() adds anyone who connects during a
     // pending vote and leave() removes anyone who drops — so a stale/zombie peer captured here can
     // no longer block consensus: the heartbeat reaps it and leave() drops it from the vote. The
     // requester is always included, even if its own socket has not finished connecting yet.
     if (!Flag.ENK_CONSENT_REQUIRED) return [actorID]
-    const result = new Set(Array.from(peers.get(targetID) ?? []).map((peer) => peer.actorID))
+    const result = new Set(Array.from(peers.get(route) ?? []).map((peer) => peer.actorID))
     result.add(actorID)
     return Array.from(result)
   }
@@ -1039,6 +1312,7 @@ export namespace Doc {
     promptBlob: string
     timeoutMs?: number
   }) {
+    closeStaleStops(input.sessionID)
     const found = active(input.sessionID, input.targetID, undefined, input.targetKind)
     if (found && found.rollback && found.rollback.sha !== rollbackSha(input.promptBlob)) {
       throw new VoteConflictError({ message: "Another consent vote is in progress" })
@@ -1052,8 +1326,31 @@ export namespace Doc {
     if (busy && (exclusive(input.targetKind) || exclusive(busy.target_kind))) {
       throw new VoteConflictError({ message: "Another consent vote is in progress" })
     }
+    // 중지가 전송보다 먼저다. 동의 창은 한 번에 하나만 뜨므로 둘이 함께 돌면 가려진 쪽은 아무도 답하지 못한 채
+    // 만료되고, "멈추자"와 "이것도 해 줘"가 함께 통과하는 모순도 생긴다. 중지는 급할 때 누르는 것이라 막지 않고,
+    // 대신 중지 투표가 도는 동안에는 새 전송을 받지 않는다(아래 superseded 가 반대 방향을 맡는다). AI 가 스스로
+    // 끝나면 track() 이 중지 투표를 닫고, 그 신호를 놓친 투표는 위에서 닫으므로, 이 막힘은 실제로 멈출 것이
+    // 있는 동안에만 남는다.
+    if (input.targetKind === "doc" && pendingOf(input.sessionID, "stop").length > 0) {
+      throw new VoteConflictError({ message: "A stop vote is in progress" })
+    }
 
-    const ids = targets(input.targetID, input.actorID)
+    if (input.targetKind !== "question") {
+      const other = pendingRows(teamRoute(input.sessionID))
+        .filter((row) => row.session_id !== input.sessionID)
+        .some((row) => expire(row).status === "pending")
+      if (other) throw new VoteConflictError({ message: "Another consent vote is in progress" })
+    }
+
+    // 돌고 있지 않은 세션의 중지는 멈출 것이 없다. 화면만 "작업 중"으로 남은 경우(끝나지 않은 채 남은 답)에
+    // 누르는 것이라, 투표 없이 바로 보내 SessionPrompt.cancel 의 복구 경로가 화면을 풀게 한다. 투표를 열면 쉬는
+    // 세션에는 닫아 줄 상태 변화도 오지 않아, 투표가 끝날 때까지 모두의 전송이 막힌다.
+    const idleStop = input.targetKind === "stop" && !running().has(input.sessionID)
+    const ids = idleStop
+      ? [input.actorID]
+      : targets(routeOf(input.sessionID, input.targetKind, input.targetID), input.actorID)
+    const auto = autoKind(input.targetKind) ? autoActors(ids) : new Set<ActorID>()
+    const approved = (id: ActorID) => id === input.actorID || auto.has(id)
     const timeout = clamp(input.timeoutMs)
     const now = Date.now()
     const build = () =>
@@ -1065,11 +1362,13 @@ export namespace Doc {
           target_id: input.targetID,
           doc_id: input.docID,
           actor_id: input.actorID,
-          status: ids.length <= 1 ? "sent" : "pending",
+          status: ids.every(approved) ? "sent" : "pending",
           prompt: input.promptBlob,
           timeout_ms: timeout,
           expires_at: now + timeout,
           cancelled_by: null,
+          cancel_reason: null,
+          cancelled_by_submit: null,
           user_message_id: null,
           time_created: now,
           time_updated: now,
@@ -1081,8 +1380,9 @@ export namespace Doc {
               submit_id: submit.id,
               actor_id: actor.actorID,
               name: actor.name,
-              status: actor.actorID === input.actorID ? "approved" : "pending",
-              time_responded: actor.actorID === input.actorID ? now : null,
+              status: approved(actor.actorID) ? "approved" : "pending",
+              time_responded: approved(actor.actorID) ? now : null,
+              auto: actor.actorID !== input.actorID && auto.has(actor.actorID),
             })),
           )
           .run()
@@ -1099,6 +1399,11 @@ export namespace Doc {
       if (winner) return winner
       throw err
     }
+
+    // 중지가 시작되면 기다리던 전송 투표는 접는다. 내용은 공유 문서에 그대로 남아 중지 뒤 다시 보낼 수 있다.
+    // 돌고 있지 않은 세션의 중지는 예외다 — 멈출 AI 도, 끼어들 실행도 없으니 그때 기다리던 전송은 스티어가
+    // 아니라 평범한 새 요청이고, 한 사람 화면이 "작업 중"으로 멈춰 누른 중지가 그것을 지우면 안 된다.
+    if (input.targetKind === "stop" && !idleStop) superseded(input.sessionID, input.actorID, row.id)
 
     const state = read(row)
     if (state.status === "sent") {
@@ -1248,7 +1553,7 @@ export namespace Doc {
       Database.use((db) =>
         db
           .update(DocSubmitActorTable)
-          .set({ status: "approved", time_responded: Date.now() })
+          .set({ status: "approved", time_responded: Date.now(), auto: false })
           .where(
             and(eq(DocSubmitActorTable.submit_id, input.submitID), eq(DocSubmitActorTable.actor_id, input.actorID)),
           )
@@ -1291,29 +1596,22 @@ export namespace Doc {
     return finished
   }
 
-  function online(targetID: string, actorID: ActorID) {
-    const set = peers.get(targetID)
+  function online(route: string, actorID: ActorID) {
+    const set = peers.get(route)
     return set ? Array.from(set).some((item) => item.actorID === actorID) : false
   }
 
   // 남은 전원이 동의했고 지금 모두 접속해 있을 때만 보낸다. 끊긴 채 유예 중인 사람의 표로는 보내지 않는다.
   function evaluate(row: SubmitRow) {
     const state = read(row)
-    if (agreed(state) && state.actors.every((item) => online(row.target_id, item.actorID))) return finalize(row)
+    if (agreed(state) && state.actors.every((item) => online(rowRoute(row), item.actorID))) return finalize(row)
     return state
   }
 
   // 참여 인원 기준 판단, 퇴장 쪽: 나간 사람들은 결론 나지 않은 모든 투표에서 표와 함께 빠지고, 남은 인원으로
   // 한 번만 다시 판단한다. 요청자도 예외가 아니다. 아무도 남지 않으면 보내지 않는다.
-  function leave(targetID: string, actorIDs: ActorID[]) {
-    const rows = Database.use((db) =>
-      db
-        .select()
-        .from(DocSubmitTable)
-        .where(and(eq(DocSubmitTable.target_id, targetID), eq(DocSubmitTable.status, "pending")))
-        .all(),
-    )
-    for (const row of rows) {
+  function leave(route: string, actorIDs: ActorID[]) {
+    for (const row of pendingRows(route)) {
       const next = expire(row)
       if (next.status !== "pending") continue
       const gone = read(next).actors.filter((item) => actorIDs.includes(item.actorID))
@@ -1342,33 +1640,22 @@ export namespace Doc {
   // gap, reaped zombie, frozen tab) at create() time — they were the ones who previously never saw
   // the dialog at all. Members reconnecting just get the current state back. Returns the first
   // pending state so connect() can replay it to the joining peer.
-  function join(sessionID: SessionID, targetID: string, actorID: ActorID) {
-    const rows = Database.use((db) =>
-      db
-        .select()
-        .from(DocSubmitTable)
-        .where(
-          and(
-            eq(DocSubmitTable.session_id, sessionID),
-            eq(DocSubmitTable.target_id, targetID),
-            eq(DocSubmitTable.status, "pending"),
-          ),
-        )
-        .all(),
-    )
+  function join(route: string, actorID: ActorID) {
     let first: SubmitState | undefined
-    for (const row of rows) {
+    for (const row of pendingRows(route)) {
       const next = expire(row)
       if (next.status !== "pending") continue
       if (!timers.has(next.id)) schedule(next)
       let state = read(next)
       const existing = state.actors.find((actor) => actor.actorID === actorID)
+      const auto =
+        (!existing || existing.status === "left") && autoKind(next.target_kind) && autoActors([actorID]).has(actorID)
       if (existing?.status === "left") {
         // 예전 규칙으로 "나감" 표시가 남은 사람이 돌아오면 다시 대기로 묻는다.
         Database.use((db) =>
           db
             .update(DocSubmitActorTable)
-            .set({ status: "pending", time_responded: null })
+            .set({ status: auto ? "approved" : "pending", time_responded: auto ? Date.now() : null, auto })
             .where(and(eq(DocSubmitActorTable.submit_id, next.id), eq(DocSubmitActorTable.actor_id, actorID)))
             .run(),
         )
@@ -1382,9 +1669,10 @@ export namespace Doc {
             .values({
               submit_id: next.id,
               actor_id: actorID,
-              name: actorNames(sessionID, [actorID])[0]!.name,
-              status: "pending",
-              time_responded: null,
+              name: actorNames(next.session_id, [actorID])[0]!.name,
+              status: auto ? "approved" : "pending",
+              time_responded: auto ? Date.now() : null,
+              auto,
             })
             .onConflictDoNothing()
             .run(),
@@ -1392,7 +1680,7 @@ export namespace Doc {
         state = read(extend(next))
         cast("updated", state)
       }
-      if (existing?.status === "approved") {
+      if (existing?.status === "approved" || auto) {
         // 동의한 채 잠깐 끊겼던 사람이 돌아와 남은 전원이 접속·동의 상태가 되면 그때 보낸다.
         const after = evaluate(next)
         if (after?.status !== "pending") continue
@@ -1481,6 +1769,7 @@ export namespace Doc {
   function connect(input: {
     sessionID: SessionID
     targetID: string
+    route: string
     actorID: ActorID
     peer: { send: (data: string) => void; close?: () => void }
     observer?: boolean
@@ -1490,15 +1779,15 @@ export namespace Doc {
     // in-progress state on connect (queried with NO actorID so membership isn't required to see it).
     if (input.observer) {
       const peer: LivePeer = { send: input.peer.send, close: input.peer.close, lastSeen: Date.now() }
-      const set = observers.get(input.targetID) ?? new Set<LivePeer>()
+      const set = observers.get(input.route) ?? new Set<LivePeer>()
       set.add(peer)
-      observers.set(input.targetID, set)
+      observers.set(input.route, set)
       heartbeatStart()
       const state = active(input.sessionID, input.targetID)
       if (state) peer.send(JSON.stringify({ type: "created", state } satisfies SubmitEvent))
       const stop = () => {
         set.delete(peer)
-        if (set.size === 0) observers.delete(input.targetID)
+        if (set.size === 0) observers.delete(input.route)
         heartbeatStop()
       }
       return Object.assign(stop, {
@@ -1513,29 +1802,60 @@ export namespace Doc {
       close: input.peer.close,
       lastSeen: Date.now(),
     }
-    const set = peers.get(input.targetID) ?? new Set<SubmitPeer>()
+    const set = peers.get(input.route) ?? new Set<SubmitPeer>()
     set.add(peer)
-    peers.set(input.targetID, set)
+    peers.set(input.route, set)
     heartbeatStart()
-    cancelLeave(input.targetID, input.actorID)
+    cancelLeave(input.route, input.actorID)
     // Unconditional replay: whatever vote is pending right now is sent to every connecting peer,
     // and a peer that isn't a member yet is joined to it (dynamic membership). No membership gate —
     // that gate was how a client that blipped at create() time ended up never seeing the dialog.
-    const state = join(input.sessionID, input.targetID, input.actorID)
+    const state = join(input.route, input.actorID)
+    // A send of this peer's that a stop vote took over while the peer was away. Its cancellation is
+    // replayed ahead of the stop vote — whether that is still pending or has already ended — so the peer
+    // closes the send's dialog with the real outcome and learns why (it carries the stored reason).
+    // Only a send this stop vote dropped (superseded() records which one, so this is an exact match, not
+    // a guess from timestamps): an earlier, rejected stop vote dropped its own, which this peer was
+    // already told about. And only while it is still news (dropIsNews). Looked up by that stop's id, not
+    // through recent()'s time window: the stop vote can stay open (30s, topped up on every join) well past
+    // that window, and the send was dropped the moment it opened. The stop can be another team session's
+    // (the consent socket is shared by the team), so the drop is looked up in the stop's own session.
+    const replayDropped = (stop: SubmitState | undefined) => {
+      if (stop?.targetKind !== "stop") return
+      const dropped = Database.use((db) =>
+        db
+          .select()
+          .from(DocSubmitTable)
+          .where(
+            and(eq(DocSubmitTable.session_id, stop.sessionID), eq(DocSubmitTable.cancelled_by_submit, stop.submitID)),
+          )
+          .all(),
+      )
+        .filter(dropIsNews)
+        .map((row) => read(row))
+        .find((item) => item.actors.some((actor) => actor.actorID === input.actorID))
+      if (dropped) peer.send(JSON.stringify({ type: "cancelled", state: dropped } satisfies SubmitEvent))
+    }
     if (state) {
+      replayDropped(state)
       peer.send(JSON.stringify({ type: "created", state } satisfies SubmitEvent))
     } else {
       // No live vote — but if one resolved moments ago, replay its terminal state so a
       // client that missed the cast() (e.g. reconnected just after) can update its dialog.
+      // That vote can be a dropped send itself (the stop passed without this peer, or the two share a
+      // timestamp); the same rule applies to it.
       const last = recent(input.sessionID, input.targetID, input.actorID)
-      if (last)
-        peer.send(JSON.stringify({ type: last.status as SubmitEvent["type"], state: last } satisfies SubmitEvent))
+      replayDropped(last?.state)
+      if (last && (!droppedByStop(last.row) || dropIsNews(last.row)))
+        peer.send(
+          JSON.stringify({ type: last.state.status as SubmitEvent["type"], state: last.state } satisfies SubmitEvent),
+        )
     }
     // Returns the disposer (run on socket close); `.pong` refreshes liveness on a heartbeat reply.
     const stop = () => {
       set.delete(peer)
-      if (!Array.from(set).some((item) => item.actorID === peer.actorID)) scheduleLeave(input.targetID, peer.actorID)
-      if (set.size === 0) peers.delete(input.targetID)
+      if (!Array.from(set).some((item) => item.actorID === peer.actorID)) scheduleLeave(input.route, peer.actorID)
+      if (set.size === 0) peers.delete(input.route)
       heartbeatStop()
     }
     return Object.assign(stop, {
@@ -1556,9 +1876,18 @@ export namespace Doc {
     (input) => {
       Session.get(input.sessionID)
       get(input.docID)
+      // Before joining: a peer coming back after a restart must not be joined to a stop vote that has
+      // nothing left to stop (and shown its dialog). Without an instance context (the socket opened outside
+      // the request's), close it from the session's own instance instead — the peer is then told it closed.
+      if (bound()) closeStaleStops(input.sessionID)
+      else
+        inSession(input.sessionID, () => closeStaleStops(input.sessionID)).catch((err) =>
+          Log.Default.warn("stale stop close", { err: String(err) }),
+        )
       return connect({
         sessionID: input.sessionID,
         targetID: input.docID,
+        route: teamRoute(input.sessionID),
         actorID: input.actorID,
         peer: input.peer,
         observer: input.observer,
@@ -1579,6 +1908,7 @@ export namespace Doc {
       return connect({
         sessionID: input.sessionID,
         targetID: input.requestID,
+        route: input.requestID,
         actorID: input.actorID,
         peer: input.peer,
         observer: input.observer,
@@ -1628,6 +1958,7 @@ export namespace Doc {
       qIndex: z.number(),
       selection: z.array(z.string()),
       customFocused: z.boolean(),
+      autoConsent: z.boolean().optional(),
     })
     .meta({ ref: "QuestionPresenceEntry" })
   export type QuestionPresenceEntry = z.infer<typeof QuestionPresenceEntry>
@@ -2011,6 +2342,7 @@ export namespace Doc {
       userID: z.string().optional(),
       name: z.string().optional(),
       color: z.string().optional(),
+      autoConsent: z.boolean().optional(),
     }),
     (input) => {
       Session.get(input.sessionID)
@@ -2051,6 +2383,7 @@ export namespace Doc {
         user_id: input.userID ?? existing?.user_id ?? null,
         name,
         color: pickColor(input.sessionID, actorID, existing?.color, input.color),
+        auto_consent: input.autoConsent ?? existing?.auto_consent ?? userAutoConsent(input.sessionID, input.userID),
         time_seen: Date.now(),
       }
 
@@ -2067,11 +2400,21 @@ export namespace Doc {
               user_id: row.user_id,
               name: row.name,
               color: row.color,
+              auto_consent: row.auto_consent,
               time_seen: row.time_seen,
             },
           })
           .run(),
       )
+
+      if (input.autoConsent !== undefined) {
+        const changed = [actorID, ...userActors(input.sessionID, row.user_id, actorID, row.auto_consent)]
+        if (row.auto_consent === (existing?.auto_consent ?? false)) changed.shift()
+        for (const id of changed) {
+          if (row.auto_consent) autoApprove(id)
+          else autoRevoke(id)
+        }
+      }
 
       return {
         actorID,
@@ -2079,6 +2422,7 @@ export namespace Doc {
         userID: row.user_id ?? undefined,
         name: row.name,
         color: row.color,
+        autoConsent: row.auto_consent,
       }
     },
   )
@@ -2093,6 +2437,114 @@ export namespace Doc {
       userID: row.user_id ?? undefined,
       name: row.name,
       color: row.color,
+      autoConsent: row.auto_consent,
     }))
   })
+
+  function teamSessions(sessionID: SessionID) {
+    const directory = teamRoute(sessionID).slice(TEAM.length)
+    return Database.use((db) =>
+      db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.directory, directory)).all(),
+    ).map((item) => item.id)
+  }
+
+  function userAutoConsent(sessionID: SessionID, userID?: string) {
+    if (!userID) return false
+    const sessions = teamSessions(sessionID)
+    if (sessions.length === 0) return false
+    const latest = Database.use((db) =>
+      db
+        .select({ value: SessionActorTable.auto_consent })
+        .from(SessionActorTable)
+        .where(and(inArray(SessionActorTable.session_id, sessions), eq(SessionActorTable.user_id, userID)))
+        .orderBy(desc(SessionActorTable.time_seen))
+        .get(),
+    )
+    return latest?.value ?? false
+  }
+
+  function userActors(sessionID: SessionID, userID: string | null, self: ActorID, value: boolean) {
+    if (!userID) return []
+    const sessions = teamSessions(sessionID)
+    if (sessions.length === 0) return []
+    const stale = Database.use((db) =>
+      db
+        .select({ actorID: SessionActorTable.actor_id })
+        .from(SessionActorTable)
+        .where(
+          and(
+            inArray(SessionActorTable.session_id, sessions),
+            eq(SessionActorTable.user_id, userID),
+            ne(SessionActorTable.actor_id, self),
+            ne(SessionActorTable.auto_consent, value),
+          ),
+        )
+        .all(),
+    ).map((item) => item.actorID)
+    if (stale.length === 0) return []
+    Database.use((db) =>
+      db
+        .update(SessionActorTable)
+        .set({ auto_consent: value })
+        .where(and(inArray(SessionActorTable.session_id, sessions), inArray(SessionActorTable.actor_id, stale)))
+        .run(),
+    )
+    return stale
+  }
+
+  function autoRevoke(actorID: ActorID) {
+    const rows = Database.use((db) =>
+      db.select().from(DocSubmitTable).where(eq(DocSubmitTable.status, "pending")).all(),
+    )
+    for (const row of rows) {
+      if (!autoKind(row.target_kind) || row.actor_id === actorID) continue
+      const next = expire(row)
+      if (next.status !== "pending") continue
+      const updated = Database.use((db) =>
+        db
+          .update(DocSubmitActorTable)
+          .set({ status: "pending", time_responded: null, auto: false })
+          .where(
+            and(
+              eq(DocSubmitActorTable.submit_id, next.id),
+              eq(DocSubmitActorTable.actor_id, actorID),
+              eq(DocSubmitActorTable.status, "approved"),
+              eq(DocSubmitActorTable.auto, true),
+            ),
+          )
+          .returning()
+          .get(),
+      )
+      if (!updated) continue
+      cast("updated", read(next))
+    }
+  }
+
+  function autoApprove(actorID: ActorID) {
+    const rows = Database.use((db) =>
+      db.select().from(DocSubmitTable).where(eq(DocSubmitTable.status, "pending")).all(),
+    )
+    for (const row of rows) {
+      if (!autoKind(row.target_kind)) continue
+      const next = expire(row)
+      if (next.status !== "pending") continue
+      const updated = Database.use((db) =>
+        db
+          .update(DocSubmitActorTable)
+          .set({ status: "approved", time_responded: Date.now(), auto: true })
+          .where(
+            and(
+              eq(DocSubmitActorTable.submit_id, next.id),
+              eq(DocSubmitActorTable.actor_id, actorID),
+              eq(DocSubmitActorTable.status, "pending"),
+            ),
+          )
+          .returning()
+          .get(),
+      )
+      if (!updated) continue
+      const state = evaluate(next)
+      if (state?.status === "pending") cast("updated", state)
+    }
+  }
 }
