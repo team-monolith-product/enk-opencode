@@ -6325,22 +6325,9 @@ export type FileDeleteData = {
   query?: {
     directory?: string
     workspace?: string
-    /**
-     * Path relative to the project directory. Omit to delete all.
-     */
-    path?: string
   }
   url: "/file"
 }
-
-export type FileDeleteErrors = {
-  /**
-   * Bad request
-   */
-  400: BadRequestError
-}
-
-export type FileDeleteError = FileDeleteErrors[keyof FileDeleteErrors]
 
 export type FileDeleteResponses = {
   /**

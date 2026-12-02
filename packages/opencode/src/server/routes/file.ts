@@ -410,7 +410,7 @@ export const FileRoutes = lazy(() =>
       "/file",
       describeRoute({
         summary: "Delete files",
-        description: `Delete one file or folder in the project directory, or every file when no path is given. The ${FileRemove.PROTECTED.join(", ")} folder is never deleted.`,
+        description: `Delete every file in the project directory. The ${FileRemove.PROTECTED.join(", ")} folder is never deleted.`,
         operationId: "file.delete",
         responses: {
           200: {
@@ -421,25 +421,10 @@ export const FileRoutes = lazy(() =>
               },
             },
           },
-          ...errors(400),
         },
       }),
-      validator(
-        "query",
-        z.object({
-          path: z.string().optional().meta({ description: "Path relative to the project directory. Omit to delete all." }),
-        }),
-      ),
       async (c) => {
-        const requested = c.req.valid("query").path
-        if (!requested) {
-          await FileRemove.clear()
-          return c.json(true)
-        }
-
-        const target = await FileRemove.resolve(requested)
-        if (!target) throw new HTTPException(400, { message: "Invalid path" })
-        await FileRemove.remove(target)
+        await FileRemove.clear()
         return c.json(true)
       },
     ),

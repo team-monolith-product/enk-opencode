@@ -21,37 +21,8 @@ const exists = (file: string) =>
     () => false,
   )
 
-describe("FileRemove.resolve", () => {
-  test("accepts files and folders inside the project", async () => {
-    await using tmp = await tmpdir({ git: true })
-    await seed(tmp.path)
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        expect(await FileRemove.resolve("a.txt")).toBe(path.join(tmp.path, "a.txt"))
-        expect(await FileRemove.resolve("src/deep")).toBe(path.join(tmp.path, "src/deep"))
-        expect(await FileRemove.resolve("/src//deep/")).toBe(path.join(tmp.path, "src/deep"))
-      },
-    })
-  })
-
-  test("rejects the root, traversal and protected folders", async () => {
-    await using tmp = await tmpdir({ git: true })
-    await seed(tmp.path)
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        expect(await FileRemove.resolve("")).toBeUndefined()
-        expect(await FileRemove.resolve(".")).toBeUndefined()
-        expect(await FileRemove.resolve("../outside")).toBeUndefined()
-        expect(await FileRemove.resolve("src/../../outside")).toBeUndefined()
-        expect(await FileRemove.resolve(".git")).toBeUndefined()
-        expect(await FileRemove.resolve(".git/config")).toBeUndefined()
-      },
-    })
-  })
-
-  test("rejects a path that escapes through a symlinked folder", async () => {
+describe("FileRemove.clear", () => {
+  test("does not follow a symlink out of the project", async () => {
     await using tmp = await tmpdir({ git: true })
     await using outside = await tmpdir()
     await fs.writeFile(path.join(outside.path, "secret.txt"), "x")
@@ -59,25 +30,11 @@ describe("FileRemove.resolve", () => {
     await Instance.provide({
       directory: tmp.path,
       fn: async () => {
-        expect(await FileRemove.resolve("link/secret.txt")).toBeUndefined()
+        await FileRemove.clear()
       },
     })
+    expect(await exists(path.join(tmp.path, "link"))).toBe(false)
     expect(await exists(path.join(outside.path, "secret.txt"))).toBe(true)
-  })
-})
-
-describe("FileRemove.remove / clear", () => {
-  test("removes a folder recursively and leaves siblings alone", async () => {
-    await using tmp = await tmpdir({ git: true })
-    await seed(tmp.path)
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        await FileRemove.remove((await FileRemove.resolve("src"))!)
-      },
-    })
-    expect(await exists(path.join(tmp.path, "src"))).toBe(false)
-    expect(await exists(path.join(tmp.path, "a.txt"))).toBe(true)
   })
 
   test("clear empties the folder, dot files and .opencode included, and keeps only .git", async () => {

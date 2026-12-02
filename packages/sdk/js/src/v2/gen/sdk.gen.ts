@@ -69,7 +69,6 @@ import type {
   FileAssetDeleteErrors,
   FileAssetDeleteResponses,
   FileAssetListResponses,
-  FileDeleteErrors,
   FileDeleteResponses,
   FileListResponses,
   FilePartInput,
@@ -5014,13 +5013,12 @@ export class File extends HeyApiClient {
   /**
    * Delete files
    *
-   * Delete one file or folder in the project directory, or every file when no path is given. The .git folder is never deleted.
+   * Delete every file in the project directory. The .git folder is never deleted.
    */
   public delete<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
-      path?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -5031,12 +5029,11 @@ export class File extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
-            { in: "query", key: "path" },
           ],
         },
       ],
     )
-    return (options?.client ?? this.client).delete<FileDeleteResponses, FileDeleteErrors, ThrowOnError>({
+    return (options?.client ?? this.client).delete<FileDeleteResponses, unknown, ThrowOnError>({
       url: "/file",
       ...options,
       ...params,
