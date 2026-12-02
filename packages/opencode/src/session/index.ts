@@ -31,8 +31,9 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import { Permission } from "@/permission"
 import { Global } from "@/global"
 import type { LanguageModelV2Usage } from "@ai-sdk/provider"
-import { Effect, Layer, Scope, ServiceMap } from "effect"
+import { Effect, Layer, Scope, Context } from "effect"
 import { makeRuntime } from "@/effect/run-service"
+import { RunLink } from "./run-link"
 
 export namespace Session {
   const log = Log.create({ service: "session" })
@@ -362,7 +363,7 @@ export namespace Session {
     }) => Effect.Effect<void>
   }
 
-  export class Service extends ServiceMap.Service<Service, Interface>()("@opencode/Session") {}
+  export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
 
   type Patch = z.infer<typeof Event.Updated.schema>["info"]
 
@@ -530,6 +531,12 @@ export namespace Session {
             id: newID,
             ...(parentID && { parentID }),
           })
+          // A user message that joined a run (a steer, a compaction replay) must stay in that run in the
+          // fork too — before the cloned answers are recorded, or they would each open their own cycle.
+          if (msg.info.role === "user") {
+            const link = { sessionID: session.id, fromMessageID: msg.info.id, toMessageID: cloned.id, idMap }
+            yield* Effect.sync(() => RunLink.clone(link))
+          }
 
           for (const part of msg.parts) {
             yield* updatePart({
