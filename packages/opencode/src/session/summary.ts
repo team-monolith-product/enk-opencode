@@ -5,8 +5,6 @@ import { Session } from "."
 import { MessageV2 } from "./message-v2"
 import { SessionID, MessageID } from "./schema"
 import { Snapshot } from "@/snapshot"
-import { EnvFile } from "@/util/env-file"
-import path from "path"
 
 import { Config } from "@/config/config"
 import { Bus } from "@/bus"
@@ -121,7 +119,8 @@ export namespace SessionSummary {
       const diffs = message.info.summary?.diffs ?? []
       return diffs.map((item) => {
         const file = unquoteGitPath(item.file)
-        return conceal(file === item.file ? item : { ...item, file })
+        if (file === item.file) return item
+        return { ...item, file }
       })
     },
   )
@@ -149,14 +148,7 @@ export namespace SessionSummary {
       }
     }
 
-    if (from && to) return (await Snapshot.diffFull(from, to)).map(conceal)
+    if (from && to) return Snapshot.diffFull(from, to)
     return []
-  }
-
-  export function conceal(item: Snapshot.FileDiff): Snapshot.FileDiff {
-    if (!EnvFile.isSecretFile(path.basename(unquoteGitPath(item.file)))) return item
-    const before = EnvFile.mask(item.before ?? "")
-    const after = EnvFile.mask(item.after ?? "")
-    return { ...item, before, after, patch: Snapshot.unifiedPatch(item.file, before, after) }
   }
 }

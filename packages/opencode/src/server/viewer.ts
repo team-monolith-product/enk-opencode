@@ -32,16 +32,11 @@ export namespace Viewer {
 
   const HIDDEN = [
     /^\/pty(\/|$)/i,
-    /^\/env-file\/[^/]+\/value$/i,
     /^\/provider\/auth$/i,
     /^\/auth(\/|$)/i,
     /^\/tui(\/|$)/i,
-    /^\/find$/i,
     /^\/github\/repositories$/i,
   ]
-
-  const SECRET_FIELDS = new Set(["apiKey", "key", "token", "secret", "password", "authorization"])
-  const SECRET_MAPS = new Set(["headers", "environment"])
 
   export function is(req: Request): boolean {
     return marked.has(req)
@@ -51,21 +46,6 @@ export namespace Viewer {
     if (upgrade) return SOCKETS.some((rule) => rule.test(path))
     if (method !== "GET" && method !== "HEAD") return false
     return !HIDDEN.some((rule) => rule.test(path))
-  }
-
-  export function redact<T>(req: Request, value: T): T {
-    return is(req) ? (scrub(value) as T) : value
-  }
-
-  function scrub(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(scrub)
-    if (!value || typeof value !== "object") return value
-    return Object.fromEntries(
-      Object.entries(value).flatMap(([key, item]) => {
-        if (SECRET_FIELDS.has(key)) return []
-        return [[key, SECRET_MAPS.has(key) ? {} : scrub(item)]]
-      }),
-    )
   }
 
   function prefix(): string {
