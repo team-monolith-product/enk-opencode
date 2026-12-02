@@ -24,6 +24,7 @@ export const EnvRoutes = () =>
                     aiModel: z.string().optional(),
                     aiModelVariant: z.string().optional(),
                     consentRequired: z.boolean().optional(),
+                    deleteAllFiles: z.boolean().optional(),
                     sessionLimit: z.number().int().optional(),
                   })
                   .meta({
@@ -43,6 +44,7 @@ export const EnvRoutes = () =>
         ...(Flag.ENK_AI_MODEL ? { aiModel: Flag.ENK_AI_MODEL } : {}),
         ...(Flag.ENK_AI_MODEL_VARIANT ? { aiModelVariant: Flag.ENK_AI_MODEL_VARIANT } : {}),
         ...(Flag.ENK_CONSENT_REQUIRED ? {} : { consentRequired: false }),
+        ...(Flag.ENK_DELETE_ALL_FILES ? {} : { deleteAllFiles: false }),
         sessionLimit: Flag.ENK_SESSION_LIMIT,
       })
     },

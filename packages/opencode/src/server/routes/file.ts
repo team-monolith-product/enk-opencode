@@ -5,6 +5,7 @@ import fs from "fs/promises"
 import path from "path"
 import z from "zod"
 import { File } from "../../file"
+import { Flag } from "../../flag/flag"
 import { Assets } from "../../file/assets"
 import { FileRemove } from "../../file/remove"
 import { Ripgrep } from "../../file/ripgrep"
@@ -424,6 +425,7 @@ export const FileRoutes = lazy(() =>
         },
       }),
       async (c) => {
+        if (!Flag.ENK_DELETE_ALL_FILES) throw new HTTPException(403, { message: "Deleting all files is turned off" })
         await FileRemove.clear()
         return c.json(true)
       },

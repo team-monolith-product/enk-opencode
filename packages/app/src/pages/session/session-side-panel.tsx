@@ -546,7 +546,9 @@ export function SessionSidePanel(props: {
                     파일은 __assets__ 로 그대로 저장되고 AI 를 거치지 않는다. */}
                   <div class="flex items-center justify-between -mx-1">
                     <AssetUploadButton upload={assetUpload} />
-                    <FileDeleteAllButton upload={assetUpload} />
+                    <Show when={sync.data.env.deleteAllFiles !== false}>
+                      <FileDeleteAllButton upload={assetUpload} />
+                    </Show>
                   </div>
                   <AssetUploadProgress upload={assetUpload} />
                 </div>
