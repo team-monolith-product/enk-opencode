@@ -19,7 +19,7 @@ export namespace Viewer {
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
-  export const MAX_AGE_MS = 8 * 60 * 60 * 1000
+  export const MAX_AGE_MS = 30 * 60 * 1000
   const TIMEOUT_MS = 10_000
 
   export const Info = z.object({ id: z.string(), name: z.string() })
