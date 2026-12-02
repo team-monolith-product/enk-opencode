@@ -1,11 +1,12 @@
 import type { Context, MiddlewareHandler } from "hono"
 import { createHmac, timingSafeEqual } from "node:crypto"
-import { getCookie, setCookie } from "hono/cookie"
+import { deleteCookie, getCookie, setCookie } from "hono/cookie"
 import z from "zod"
 import { Rails } from "../enk/rails"
 import { ServeTargets } from "../enk/serve-targets"
 import { Flag } from "../flag/flag"
 import { Filesystem } from "../util/filesystem"
+import { lazy } from "../util/lazy"
 import { Log } from "../util/log"
 import { HubActivity } from "./hub-activity"
 import { HubAuth } from "./hub-auth"
@@ -16,6 +17,8 @@ export namespace Viewer {
   export const QUERY = "viewer_ticket"
   const COOKIE = "opencode-viewer-session"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
+  const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
+  export const CHECK_INTERVAL_MS = 5 * 60 * 1000
   export const MAX_AGE_MS = 8 * 60 * 60 * 1000
   const TIMEOUT_MS = 10_000
 
@@ -25,6 +28,7 @@ export namespace Viewer {
   const Payload = Info.extend({ exp: z.number() })
 
   const marked = new WeakSet<Request>()
+  const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
 
   const SOCKETS = [
     /^\/doc\/[^/]+\/connect$/i,
@@ -69,10 +73,10 @@ export namespace Viewer {
     }
   }
 
-  function roots(): string[] {
+  const roots = lazy(() => {
     const dirs = [ServeTargets.project()?.dir, ServeTargets.tutorial()?.dir].filter((dir): dir is string => !!dir)
     return (dirs.length ? dirs : [process.cwd()]).map((dir) => Filesystem.resolve(dir))
-  }
+  })
 
   export function scoped(directory: string | undefined, workspace: string | undefined): boolean {
     if (workspace) return false
@@ -135,6 +139,39 @@ export namespace Viewer {
     }
   }
 
+  async function recheck(id: string): Promise<boolean | undefined> {
+    const endpoint = Rails.endpoint(CHECK_ROUTE)
+    if (!endpoint) return false
+    try {
+      const res = await fetch(endpoint.url, {
+        method: "POST",
+        headers: { ...endpoint.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: id }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      if (res.ok) return true
+      if (res.status === 401 || res.status === 403) return false
+      log.warn("viewer check failed", { status: res.status })
+      return undefined
+    } catch (error) {
+      log.error("viewer check error", { error })
+      return undefined
+    }
+  }
+
+  export async function authorized(id: string, now = Date.now()): Promise<boolean> {
+    const cached = checks.get(id)
+    if (cached && now - cached.at < CHECK_INTERVAL_MS) return cached.ok
+    if (cached?.pending) return cached.pending
+    const pending = recheck(id).then((result) => {
+      const ok = result ?? cached?.ok ?? false
+      checks.set(id, { ok, at: Date.now() })
+      return ok
+    })
+    checks.set(id, { ok: cached?.ok ?? false, at: cached?.at ?? 0, pending })
+    return pending
+  }
+
   function strip(c: Context, readonly: boolean): Response {
     const url = new URL(c.req.url)
     url.searchParams.delete(QUERY)
@@ -145,14 +182,16 @@ export namespace Viewer {
 
   async function enter(c: Context, ticket: string): Promise<Response> {
     if (c.req.method !== "GET") return c.text("Forbidden", 403)
-    const dest = c.req.header("sec-fetch-dest")
-    if (dest && dest !== "iframe") return c.text("Forbidden", 403)
-    if (open(getCookie(c, COOKIE))) return strip(c, true)
+    if (c.req.header("sec-fetch-dest") !== "iframe") return c.text("Forbidden", 403)
     if (HubAuth.hasSession(c)) return strip(c, false)
 
     const info = await verify(ticket)
     const value = info && seal(info)
-    if (!info || !value) return c.text("Forbidden", 403)
+    if (!info || !value) {
+      const current = open(getCookie(c, COOKIE))
+      if (current && (await authorized(current.id))) return strip(c, true)
+      return c.text("Forbidden", 403)
+    }
 
     setCookie(c, COOKIE, value, {
       path: prefix() || "/",
@@ -161,6 +200,7 @@ export namespace Viewer {
       secure: c.req.url.startsWith("https") || c.req.header("x-forwarded-proto") === "https",
       maxAge: MAX_AGE_MS / 1000,
     })
+    checks.set(info.id, { ok: true, at: Date.now() })
     log.info("viewer entered", { viewer: info.id })
     return strip(c, true)
   }
@@ -172,7 +212,12 @@ export namespace Viewer {
       const ticket = c.req.query(QUERY)
       if (ticket !== undefined) return enter(c, ticket)
 
-      if (!open(getCookie(c, COOKIE))) return next()
+      const info = open(getCookie(c, COOKIE))
+      if (!info) return next()
+      if (!(await authorized(info.id))) {
+        deleteCookie(c, COOKIE, { path: prefix() || "/" })
+        return c.json({ error: "readonly viewer revoked" }, 403)
+      }
 
       marked.add(c.req.raw)
       HubActivity.untrack(c.req.raw)

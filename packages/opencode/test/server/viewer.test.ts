@@ -1,18 +1,25 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import { Hono } from "hono"
+import { HubAuth } from "../../src/server/hub-auth"
 import { Viewer } from "../../src/server/viewer"
 
 const pkgRoot = path.resolve(import.meta.dir, "../..")
 
 let rails: ReturnType<typeof Bun.serve>
 const seen: { authorization: string | null; body: unknown }[] = []
+const operators = new Set(["op"])
+const iframe = { "sec-fetch-dest": "iframe" }
 
 beforeAll(() => {
   rails = Bun.serve({
     port: 0,
     async fetch(req) {
-      const body = (await req.json()) as { ticket?: string }
+      const body = (await req.json()) as { ticket?: string; user_id?: string }
+      if (new URL(req.url).pathname.endsWith("/check")) {
+        if (!operators.has(body.user_id ?? "")) return Response.json({ errors: [] }, { status: 403 })
+        return Response.json({ operator: true })
+      }
       seen.push({ authorization: req.headers.get("authorization"), body })
       if (body.ticket !== "good") return Response.json({ errors: [] }, { status: 403 })
       return Response.json({ viewer: { id: "op", name: "운영자" } })
@@ -20,6 +27,11 @@ beforeAll(() => {
   })
   process.env["ENK_HACKATHON_RAILS_URL"] = `http://localhost:${rails.port}`
   process.env["ENK_AI_USAGE_TOKEN"] = "team-token"
+})
+
+afterEach(() => {
+  operators.clear()
+  operators.add("op")
 })
 
 afterAll(() => {
@@ -33,7 +45,7 @@ function app() {
 }
 
 async function enter() {
-  const res = await app().request("/session/abc?viewer_ticket=good&user=op||운영자")
+  const res = await app().request("/session/abc?viewer_ticket=good&user=op||운영자", { headers: iframe })
   const cookie = res.headers.get("set-cookie")?.split(";")[0] ?? ""
   return { res, cookie }
 }
@@ -53,7 +65,7 @@ describe("Viewer.auth", () => {
   })
 
   test("rails 가 거절한 티켓은 403", async () => {
-    const res = await app().request("/?viewer_ticket=bad")
+    const res = await app().request("/?viewer_ticket=bad", { headers: iframe })
     expect(res.status).toBe(403)
     expect(res.headers.get("set-cookie")).toBeNull()
   })
@@ -140,13 +152,39 @@ describe("Viewer.auth", () => {
     expect((await call("/file/content?path=a")).status).toBe(200)
   })
 
-  test("이미 관전 중이면 티켓을 다시 검증하지 않고 주소에서만 뺀다", async () => {
+  test("이미 쓴 티켓이 다시 와도 관전 쿠키가 유효하면 주소에서만 뺀다", async () => {
     const { cookie } = await enter()
-    const before = seen.length
-    const res = await app().request("/session/abc?viewer_ticket=used", { headers: { cookie } })
+    const res = await app().request("/session/abc?viewer_ticket=used", { headers: { cookie, ...iframe } })
     expect(res.status).toBe(302)
     expect(res.headers.get("location")).not.toContain("viewer_ticket")
+    expect(res.headers.get("set-cookie")).toBeNull()
+  })
+
+  test("새 티켓이 오면 관전 쿠키를 새로 발급한다", async () => {
+    const { cookie } = await enter()
+    const res = await app().request("/session/abc?viewer_ticket=good", { headers: { cookie, ...iframe } })
+    expect(res.status).toBe(302)
+    expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=")
+  })
+
+  test("참가자 Hub 세션이 있는 브라우저에는 관전 쿠키를 주지 않는다", async () => {
+    const spy = spyOn(HubAuth, "hasSession").mockReturnValue(true)
+    const before = seen.length
+    const res = await app().request("/session/abc?viewer_ticket=good", { headers: iframe })
+    spy.mockRestore()
+    expect(res.status).toBe(302)
+    expect(res.headers.get("set-cookie")).toBeNull()
+    expect(res.headers.get("location")).not.toContain("readonly")
     expect(seen.length).toBe(before)
+  })
+
+  test("운영자 권한이 빠지면 재확인 주기 뒤에 관전이 막힌다", async () => {
+    const { cookie } = await enter()
+    operators.delete("op")
+    expect(await Viewer.authorized("op")).toBe(true)
+    expect(await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)).toBe(false)
+    const res = await app().request("/session", { headers: { cookie } })
+    expect(res.status).toBe(403)
   })
 
   test("티켓 입장은 iframe 안의 GET 으로만 받는다", async () => {
@@ -155,8 +193,9 @@ describe("Viewer.auth", () => {
     expect((await app().request("/?viewer_ticket=good", { headers: { "sec-fetch-dest": "document" } })).status).toBe(
       403,
     )
+    expect((await app().request("/?viewer_ticket=good")).status).toBe(403)
     expect(seen.length).toBe(before)
-    expect((await app().request("/?viewer_ticket=good", { headers: { "sec-fetch-dest": "iframe" } })).status).toBe(302)
+    expect((await app().request("/?viewer_ticket=good", { headers: iframe })).status).toBe(302)
   })
 
   test("웹소켓 업그레이드도 GET 일 때만 통과한다", () => {
@@ -165,7 +204,7 @@ describe("Viewer.auth", () => {
   })
 
   test("// 로 시작하는 경로로 들어와도 같은 호스트로만 보낸다", async () => {
-    const res = await app().request("//evil.example/x?viewer_ticket=good")
+    const res = await app().request("//evil.example/x?viewer_ticket=good", { headers: iframe })
     expect(res.status).toBe(302)
     expect(res.headers.get("location")).toStartWith("/evil.example/x?")
   })
@@ -186,7 +225,7 @@ describe("Viewer.auth", () => {
       const anon = await app.request("/session")
       if (anon.status !== 302) throw new Error("anon expected 302, got " + anon.status)
 
-      const entered = await app.request("/session?viewer_ticket=good")
+      const entered = await app.request("/session?viewer_ticket=good", { headers: { "sec-fetch-dest": "iframe" } })
       const setCookie = entered.headers.get("set-cookie") ?? ""
       if (!setCookie.includes("Path=/user/team")) throw new Error("cookie path " + setCookie)
       const location = entered.headers.get("location") ?? ""
