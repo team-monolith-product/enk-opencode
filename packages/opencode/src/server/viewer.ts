@@ -21,14 +21,18 @@ export namespace Viewer {
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
   export const MAX_AGE_MS = 30 * 60 * 1000
+  export const LIFETIME_MS = 12 * 60 * 60 * 1000
+  export const WATCH_MS = 60 * 1000
   const TIMEOUT_MS = 10_000
 
   export const Info = z.object({ id: z.string(), name: z.string() })
   export type Info = z.infer<typeof Info>
 
-  const Payload = Info.extend({ exp: z.number() })
+  const Payload = Info.extend({ exp: z.number(), iat: z.number() })
+  export type Session = z.infer<typeof Payload>
 
-  const marked = new WeakSet<Request>()
+  const marked = new WeakMap<Request, Session>()
+  const expiry = new Map<string, number>()
   const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
 
   const SOCKETS = [
@@ -94,14 +98,16 @@ export namespace Viewer {
     return createHmac("sha256", key).update(body).digest("base64url")
   }
 
-  export function seal(info: Info, now = Date.now()): string | undefined {
+  export function seal(info: Info, now = Date.now(), iat = now): string | undefined {
     const key = secret()
     if (!key) return
-    const body = Buffer.from(JSON.stringify({ ...info, exp: now + MAX_AGE_MS })).toString("base64url")
+    const exp = Math.min(now + MAX_AGE_MS, iat + LIFETIME_MS)
+    if (exp <= now) return
+    const body = Buffer.from(JSON.stringify({ id: info.id, name: info.name, exp, iat })).toString("base64url")
     return `${body}.${sign(body, key)}`
   }
 
-  export function open(value: string | undefined, now = Date.now()): Info | undefined {
+  export function open(value: string | undefined, now = Date.now()): Session | undefined {
     const key = secret()
     if (!key || !value) return
     const [body, mac] = value.split(".")
@@ -112,7 +118,7 @@ export namespace Viewer {
     try {
       const parsed = Payload.safeParse(JSON.parse(Buffer.from(body, "base64url").toString()))
       if (!parsed.success || parsed.data.exp <= now) return
-      return { id: parsed.data.id, name: parsed.data.name }
+      return parsed.data
     } catch {
       return
     }
@@ -173,6 +179,26 @@ export namespace Viewer {
     return pending
   }
 
+  function remember(session: Session) {
+    expiry.set(session.id, Math.max(expiry.get(session.id) ?? 0, session.exp))
+  }
+
+  export function watch(req: Request, close: () => void, every = WATCH_MS): () => void {
+    const session = marked.get(req)
+    if (!session) return () => {}
+    const timer = setInterval(() => {
+      void (async () => {
+        const alive = Date.now() < (expiry.get(session.id) ?? session.exp) && (await authorized(session.id))
+        if (alive) return
+        clearInterval(timer)
+        log.info("viewer stream closed", { viewer: session.id })
+        close()
+      })()
+    }, every)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }
+
   function strip(c: Context, readonly: boolean): Response {
     const url = new URL(c.req.url)
     url.searchParams.delete(QUERY)
@@ -182,6 +208,8 @@ export namespace Viewer {
   }
 
   function issue(c: Context, value: string) {
+    const session = open(value)
+    if (session) remember(session)
     setCookie(c, COOKIE, value, {
       path: prefix() || "/",
       httpOnly: true,
@@ -217,18 +245,19 @@ export namespace Viewer {
       const ticket = c.req.query(QUERY)
       if (ticket !== undefined) return enter(c, ticket)
 
-      const info = open(getCookie(c, COOKIE))
-      if (!info) return next()
-      if (!(await authorized(info.id))) {
+      const session = open(getCookie(c, COOKIE))
+      if (!session) return next()
+      if (!(await authorized(session.id))) {
         deleteCookie(c, COOKIE, { path: prefix() || "/" })
         return c.json({ error: "readonly viewer revoked" }, 403)
       }
 
-      marked.add(c.req.raw)
+      remember(session)
+      marked.set(c.req.raw, session)
       HubActivity.untrack(c.req.raw)
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
-        const value = seal(info)
-        if (!value) return c.json({ error: "readonly viewer" }, 403)
+        const value = seal(session, Date.now(), session.iat)
+        if (!value) return c.json({ error: "readonly viewer expired" }, 403)
         issue(c, value)
         return c.json({ ok: true })
       }

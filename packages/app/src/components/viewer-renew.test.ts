@@ -20,6 +20,12 @@ describe("renewViewer", () => {
     expect(calls).toHaveLength(1)
     expect(calls[0].url).toBe("https://opencode.example/user/team/viewer/renew")
     expect(calls[0].init?.credentials).toBe("same-origin")
+    expect(calls[0].init?.redirect).toBe("manual")
+  })
+
+  test("쿠키가 만료돼 리다이렉트되면 false 를 돌려준다", async () => {
+    globalThis.fetch = mock(async () => new Response(null, { status: 302 })) as unknown as typeof fetch
+    expect(await renewViewer("https://opencode.example/user/team/")).toBe(false)
   })
 
   test("실패해도 던지지 않는다", async () => {

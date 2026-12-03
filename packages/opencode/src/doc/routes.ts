@@ -278,6 +278,7 @@ export const DocRoutes = lazy(() =>
         let stop: (() => void) | undefined
         let peer: Room.Peer | undefined
 
+        let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
@@ -285,6 +286,7 @@ export const DocRoutes = lazy(() =>
               ws.close()
               return
             }
+            unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
             peer = {
               send: (data) => {
                 if (socket.readyState !== 1) return
@@ -317,6 +319,7 @@ export const DocRoutes = lazy(() =>
             }
           },
           onClose() {
+            unwatch?.()
             stop?.()
           },
         }

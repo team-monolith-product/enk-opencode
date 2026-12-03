@@ -127,13 +127,52 @@ describe("Viewer.auth", () => {
   test("관전 쿠키는 서명이라 pod 가 재시작돼도 유효하고, 위조·만료는 거절한다", () => {
     const now = Date.now()
     const value = Viewer.seal({ id: "op", name: "운영자" }, now)!
-    expect(Viewer.open(value, now + 1000)).toEqual({ id: "op", name: "운영자" })
+    expect(Viewer.open(value, now + 1000)).toMatchObject({ id: "op", name: "운영자", iat: now })
 
     const [body, mac] = value.split(".")
     const forged = Buffer.from(JSON.stringify({ id: "x", name: "x", exp: now + 10_000 })).toString("base64url")
     expect(Viewer.open(`${forged}.${mac}`, now)).toBeUndefined()
     expect(Viewer.open(`${body}.AAAA`, now)).toBeUndefined()
     expect(Viewer.open(value, now + Viewer.MAX_AGE_MS + 1)).toBeUndefined()
+  })
+
+  test("관전 세션은 처음 입장부터 12시간을 넘겨 연장할 수 없다", async () => {
+    const now = Date.now()
+    const iat = now - Viewer.LIFETIME_MS + 60_000
+    const near = Viewer.seal({ id: "op", name: "운영자" }, now, iat)!
+    expect(Viewer.open(near, now)!.exp).toBe(iat + Viewer.LIFETIME_MS)
+    expect(Viewer.seal({ id: "op", name: "운영자" }, now, now - Viewer.LIFETIME_MS)).toBeUndefined()
+
+    await enter()
+    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie: `opencode-viewer-session=${near}` } })
+    expect(renew.status).toBe(200)
+    const renewed = renew.headers.get("set-cookie")!.split(";")[0].split("=")[1]
+    expect(Viewer.open(renewed)!.exp).toBe(iat + Viewer.LIFETIME_MS)
+    expect(Viewer.open(renewed)!.iat).toBe(iat)
+  })
+
+  test("열린 스트림은 권한이 빠지면 감시 주기에 닫힌다", async () => {
+    const { cookie } = await enter()
+    let closed = 0
+    const watching = new Hono().use(Viewer.auth()).get("/event", (c) => {
+      Viewer.watch(c.req.raw, () => closed++, 10)
+      return c.json({ ok: true })
+    })
+    await watching.request("/event", { headers: { cookie } })
+    await Bun.sleep(30)
+    expect(closed).toBe(0)
+
+    operators.delete("op")
+    await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)
+    await Bun.sleep(30)
+    expect(closed).toBe(1)
+  })
+
+  test("관전자가 아닌 요청은 감시하지 않는다", () => {
+    let closed = 0
+    const stop = Viewer.watch(new Request("http://x/event"), () => closed++, 1)
+    stop()
+    expect(closed).toBe(0)
   })
 
   test("관전 세션은 팀 작업 폴더 밖을 기준 폴더로 쓸 수 없다", async () => {
