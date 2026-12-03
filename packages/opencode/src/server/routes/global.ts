@@ -13,6 +13,7 @@ import { lazy } from "../../util/lazy"
 import { Config } from "../../config/config"
 import { errors } from "../error"
 import { HubActivity } from "../hub-activity"
+import { Viewer } from "../viewer"
 
 const log = Log.create({ service: "server" })
 
@@ -48,11 +49,16 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
       if (done) return
       done = true
       clearInterval(heartbeat)
+      unwatch()
       unsub()
       q.push(null)
       log.info("global event disconnected")
     }
 
+    const unwatch = Viewer.watch(c.req.raw, () => {
+      q.push(JSON.stringify({ payload: { type: Viewer.EXPIRED_EVENT, properties: {} } }))
+      stop()
+    })
     const unsub = subscribe(q)
 
     stream.onAbort(stop)

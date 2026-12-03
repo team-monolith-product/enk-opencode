@@ -49,7 +49,6 @@ export function DialogEnvKeys() {
 
   const [rows, setRows] = createStore<Row[]>([])
   const [loadError, setLoadError] = createSignal(false)
-  // 관전자는 남의 키를 열어 볼 이유가 없다. 칩이 값 보기 겸 교체 진입점이라 칩 자체를 잠근다.
   const spectator = readonlyViewer()
   let uid = 0
 
@@ -77,7 +76,7 @@ export function DialogEnvKeys() {
   // 한 번 받아온 값은 다이얼로그가 사는 동안 재요청하지 않는다. 실패하면 아무 상태도 바꾸지 않는다.
   const loadValue = async (index: number) => {
     const row = rows[index]
-    if (!row || spectator) return false
+    if (!row) return false
     if (row.value !== undefined) return true
     const o = opts()
     if (!o) return false
@@ -95,6 +94,7 @@ export function DialogEnvKeys() {
 
   /** 점·「저장하면 적용」칩 클릭 — 값을 입력칸으로 펼쳐 수정한다. */
   const openValue = async (index: number) => {
+    if (spectator) return
     if (await loadValue(index)) setRows(index, "editing", true)
   }
 
@@ -240,8 +240,21 @@ export function DialogEnvKeys() {
                     const status = () => envRowStatus(row)
                     const input = () => {
                       const s = status()
-                      return s === "fresh" || s === "editing" || s === "needsValue"
+                      return !spectator && (s === "fresh" || s === "editing" || s === "needsValue")
                     }
+                    const eye = () => (
+                      <button
+                        type="button"
+                        class="env-keys-eye"
+                        aria-label={language.t(row.revealed ? "envKeys.aria.hide" : "envKeys.aria.reveal", {
+                          name: row.name,
+                        })}
+                        disabled={saveMutation.isPending || !!row.revealing}
+                        onClick={() => void toggleReveal(i())}
+                      >
+                        <Icon name="eye" class="size-4" />
+                      </button>
+                    )
                     return (
                       <div
                         data-env-row={row.id}
@@ -298,15 +311,20 @@ export function DialogEnvKeys() {
                               <Show
                                 when={status() !== "drop" && !spectator}
                                 fallback={
-                                  <span class="env-keys-chip">
-                                    <Show when={status() === "drop"}>
-                                      <Icon name="trash" class="size-3 shrink-0" />
-                                      {language.t("envKeys.status.drop")}
-                                    </Show>
-                                    <Show when={status() !== "drop"}>
-                                      <span class="env-keys-mask">{MASK}</span>
-                                    </Show>
-                                  </span>
+                                  <>
+                                    <span class="env-keys-chip">
+                                      <Show when={status() === "drop"}>
+                                        <Icon name="trash" class="size-3 shrink-0" />
+                                        {language.t("envKeys.status.drop")}
+                                      </Show>
+                                      <Show when={status() !== "drop"}>
+                                        <span class="env-keys-mask">
+                                          {row.revealed && row.value !== undefined ? row.value : MASK}
+                                        </span>
+                                      </Show>
+                                    </span>
+                                    <Show when={spectator && status() === "registered"}>{eye()}</Show>
+                                  </>
                                 }
                               >
                                 {/* 점(또는 공개된 값)과 「저장하면 적용」은 둘 다 눌러서 수정으로 들어간다. */}
@@ -333,20 +351,7 @@ export function DialogEnvKeys() {
                                   </Show>
                                 </button>
                                 {/* 값 보기는 수정과 별개 — 표시만 바꾼다. 교체 예정 줄에는 붙지 않는다. */}
-                                <Show when={status() === "registered"}>
-                                  <button
-                                    type="button"
-                                    class="env-keys-eye"
-                                    aria-label={language.t(
-                                      row.revealed ? "envKeys.aria.hide" : "envKeys.aria.reveal",
-                                      { name: row.name },
-                                    )}
-                                    disabled={saveMutation.isPending || !!row.revealing}
-                                    onClick={() => void toggleReveal(i())}
-                                  >
-                                    <Icon name="eye" class="size-4" />
-                                  </button>
-                                </Show>
+                                <Show when={status() === "registered"}>{eye()}</Show>
                               </Show>
                             </div>
                           }
@@ -380,19 +385,21 @@ export function DialogEnvKeys() {
                           </div>
                         </Show>
 
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="secondary"
-                          class="env-keys-action shrink-0"
-                          aria-label={language.t(row.drop ? "envKeys.aria.deleteUndo" : "envKeys.aria.delete", {
-                            name: row.name,
-                          })}
-                          onClick={() => toggleDrop(i())}
-                          disabled={saveMutation.isPending}
-                        >
-                          {row.drop ? language.t("envKeys.delete.undo") : language.t("envKeys.delete")}
-                        </Button>
+                        <Show when={!spectator}>
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="secondary"
+                            class="env-keys-action shrink-0"
+                            aria-label={language.t(row.drop ? "envKeys.aria.deleteUndo" : "envKeys.aria.delete", {
+                              name: row.name,
+                            })}
+                            onClick={() => toggleDrop(i())}
+                            disabled={saveMutation.isPending}
+                          >
+                            {row.drop ? language.t("envKeys.delete.undo") : language.t("envKeys.delete")}
+                          </Button>
+                        </Show>
                       </div>
                     )
                   }}
@@ -400,9 +407,11 @@ export function DialogEnvKeys() {
               </div>
             </Show>
 
-            <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={add} class="self-start">
-              {language.t("envKeys.add")}
-            </Button>
+            <Show when={!spectator}>
+              <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={add} class="self-start">
+                {language.t("envKeys.add")}
+              </Button>
+            </Show>
           </Show>
         </div>
 
@@ -430,9 +439,11 @@ export function DialogEnvKeys() {
             >
               {language.t("common.cancel")}
             </Button>
-            <Button type="submit" size="normal" variant="primary" disabled={saveMutation.isPending || !hasChanges()}>
-              {saveMutation.isPending ? language.t("common.saving") : language.t("common.save")}
-            </Button>
+            <Show when={!spectator}>
+              <Button type="submit" size="normal" variant="primary" disabled={saveMutation.isPending || !hasChanges()}>
+                {saveMutation.isPending ? language.t("common.saving") : language.t("common.save")}
+              </Button>
+            </Show>
           </Show>
         </div>
       </form>
