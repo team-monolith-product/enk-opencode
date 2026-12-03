@@ -354,6 +354,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const ensure = async () => {
     if (params.id) return params.id
+    if (readonly) return undefined
     if (pending) return pending
     pending = sdk.client.session
       .create()
