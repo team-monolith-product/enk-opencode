@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test"
-import { renewViewer, VIEWER_RENEW_MS } from "./viewer-renew"
+import { parentOrigin, renewViewer, VIEWER_RENEW_MS } from "./viewer-renew"
 
 const original = globalThis.fetch
 
@@ -38,5 +38,20 @@ describe("renewViewer", () => {
 
   test("쿠키 수명(30분)보다 짧은 주기로 연장한다", () => {
     expect(VIEWER_RENEW_MS).toBeLessThan(30 * 60 * 1000)
+  })
+})
+
+describe("parentOrigin", () => {
+  test("부모 창 출처를 ancestorOrigins 에서 먼저 찾는다", () => {
+    expect(parentOrigin(["https://dev.jitda.io"], "https://other.example/x")).toBe("https://dev.jitda.io")
+  })
+
+  test("ancestorOrigins 가 없으면 referrer 의 출처를 쓴다", () => {
+    expect(parentOrigin(undefined, "https://dev.jitda.io/hackathons/1/operator")).toBe("https://dev.jitda.io")
+  })
+
+  test("알 수 없으면 undefined 라 알림을 보내지 않는다", () => {
+    expect(parentOrigin(undefined, "")).toBeUndefined()
+    expect(parentOrigin([], "not a url")).toBeUndefined()
   })
 })

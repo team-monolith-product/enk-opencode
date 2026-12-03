@@ -23,12 +23,13 @@ export namespace Viewer {
   export const MAX_AGE_MS = 30 * 60 * 1000
   export const LIFETIME_MS = 12 * 60 * 60 * 1000
   export const WATCH_MS = 60 * 1000
+  export const EXPIRED_EVENT = "server.viewer.expired"
   const TIMEOUT_MS = 10_000
 
   export const Info = z.object({ id: z.string(), name: z.string() })
   export type Info = z.infer<typeof Info>
 
-  const Payload = Info.extend({ exp: z.number(), iat: z.number() })
+  const Payload = Info.extend({ exp: z.number(), iat: z.number(), sid: z.string() })
   export type Session = z.infer<typeof Payload>
 
   const marked = new WeakMap<Request, Session>()
@@ -98,12 +99,12 @@ export namespace Viewer {
     return createHmac("sha256", key).update(body).digest("base64url")
   }
 
-  export function seal(info: Info, now = Date.now(), iat = now): string | undefined {
+  export function seal(info: Info, now = Date.now(), iat = now, sid: string = crypto.randomUUID()): string | undefined {
     const key = secret()
     if (!key) return
     const exp = Math.min(now + MAX_AGE_MS, iat + LIFETIME_MS)
     if (exp <= now) return
-    const body = Buffer.from(JSON.stringify({ id: info.id, name: info.name, exp, iat })).toString("base64url")
+    const body = Buffer.from(JSON.stringify({ id: info.id, name: info.name, exp, iat, sid })).toString("base64url")
     return `${body}.${sign(body, key)}`
   }
 
@@ -180,7 +181,7 @@ export namespace Viewer {
   }
 
   function remember(session: Session) {
-    expiry.set(session.id, Math.max(expiry.get(session.id) ?? 0, session.exp))
+    expiry.set(session.sid, Math.max(expiry.get(session.sid) ?? 0, session.exp))
   }
 
   export function watch(req: Request, close: () => void, every = WATCH_MS): () => void {
@@ -188,7 +189,7 @@ export namespace Viewer {
     if (!session) return () => {}
     const timer = setInterval(() => {
       void (async () => {
-        const alive = Date.now() < (expiry.get(session.id) ?? session.exp) && (await authorized(session.id))
+        const alive = Date.now() < (expiry.get(session.sid) ?? session.exp) && (await authorized(session.id))
         if (alive) return
         clearInterval(timer)
         log.info("viewer stream closed", { viewer: session.id })
@@ -256,7 +257,7 @@ export namespace Viewer {
       marked.set(c.req.raw, session)
       HubActivity.untrack(c.req.raw)
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
-        const value = seal(session, Date.now(), session.iat)
+        const value = seal(session, Date.now(), session.iat, session.sid)
         if (!value) return c.json({ error: "readonly viewer expired" }, 403)
         issue(c, value)
         return c.json({ ok: true })

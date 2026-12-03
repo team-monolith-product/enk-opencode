@@ -347,10 +347,10 @@ export function AppInterface(props: {
     >
       <ProjectSummaryBridge />
       <InitialPlanBridge />
-      <ViewerRenew />
       <ConnectionGate disableHealthCheck={props.disableHealthCheck}>
         <ServerKey>
           <GlobalSDKProvider>
+            <ViewerRenew />
             <GlobalSyncProvider>
               <Dynamic
                 component={props.router ?? Router}

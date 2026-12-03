@@ -168,6 +168,21 @@ describe("Viewer.auth", () => {
     expect(closed).toBe(1)
   })
 
+  test("다른 관전 세션이 연장해도 만료된 세션의 스트림은 닫힌다", async () => {
+    const { cookie: fresh } = await enter()
+    const now = Date.now()
+    const dying = Viewer.seal({ id: "op", name: "운영자" }, now - Viewer.MAX_AGE_MS + 80)!
+    let closed = 0
+    const watching = new Hono().use(Viewer.auth()).get("/event", (c) => {
+      Viewer.watch(c.req.raw, () => closed++, 20)
+      return c.json({ ok: true })
+    })
+    await watching.request("/event", { headers: { cookie: `opencode-viewer-session=${dying}` } })
+    await app().request(Viewer.RENEW_PATH, { headers: { cookie: fresh } })
+    await Bun.sleep(150)
+    expect(closed).toBe(1)
+  })
+
   test("관전자가 아닌 요청은 감시하지 않는다", () => {
     let closed = 0
     const stop = Viewer.watch(new Request("http://x/event"), () => closed++, 1)

@@ -63,7 +63,10 @@ export const EventRoutes = () =>
           log.info("event disconnected")
         }
 
-        const unwatch = Viewer.watch(c.req.raw, () => stop())
+        const unwatch = Viewer.watch(c.req.raw, () => {
+          q.push(JSON.stringify({ type: Viewer.EXPIRED_EVENT, properties: {} }))
+          stop()
+        })
         const unsub = Bus.subscribeAll((event) => {
           q.push(JSON.stringify(event))
           if (event.type === Bus.InstanceDisposed.type) {
