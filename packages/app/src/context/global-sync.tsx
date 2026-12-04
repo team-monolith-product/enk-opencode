@@ -261,7 +261,7 @@ function createGlobalSync() {
   }
 
   async function bootstrapInstance(directory: string) {
-    if (!directory) return
+    if (!directory || outsideViewer(directory)) return
     const pending = booting.get(directory)
     if (pending) return pending
 
