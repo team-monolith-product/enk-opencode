@@ -7,6 +7,7 @@ import { ProjectTable } from "../project/project.sql"
 import { Log } from "../util/log"
 import * as CycleRecorder from "../doc/cycle-recorder"
 import { AiUsage } from "../enk/ai-usage"
+import { Cloning } from "./cloning"
 
 const log = Log.create({ service: "session.projector" })
 
@@ -102,6 +103,10 @@ export default [
       log.warn("ignored late message update", { messageID: id, sessionID })
     }
 
+    // A message copied in by a fork is not a finished turn: skip usage recording and the rails
+    // turn-end marker (see Cloning).
+    if (Cloning.has(sessionID)) return
+
     // Record a prompt cycle when an assistant turn finishes (covers all prompt paths).
     try {
       CycleRecorder.record(db, data.info)
@@ -158,10 +163,11 @@ export default [
     }
 
     // A step's usage lives in its step-finish parts. When one lands on a message that is already
-    // complete — a fork copies the message first and its parts after — the cycle recorded at completion
-    // missed it, so record again. While a step is still streaming the message is not complete and this
+    // complete (a part written late), the cycle recorded at completion missed it, so record again. While a step is still streaming the message is not complete and this
     // is a single lookup.
     if (rest.type !== "step-finish") return
+    // A fork copying its parts is not a finished step either (see Cloning).
+    if (Cloning.has(sessionID)) return
     try {
       CycleRecorder.recordStored(db, sessionID, messageID)
     } catch (err) {

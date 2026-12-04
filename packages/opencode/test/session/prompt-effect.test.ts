@@ -1179,12 +1179,12 @@ it.effect("prompts already waiting when a run starts all count, the oldest first
         expect(cycles).toHaveLength(1)
         expect(cycles[0]!.inputs.map((item) => item.prompt)).toEqual(["first", "second"])
 
-        // A fork clones the messages under new ids; the run keeps its grouping there too.
+        // A fork copies the messages under new ids, but a copy spent nothing: it records no cycle of
+        // its own (no double-counted usage), and the original's run is left as it was.
         const sessions = yield* Session.Service
         const forked = yield* sessions.fork({ sessionID: chat.id })
-        const copies = Doc.cycleList({ sessionID: forked.id })
-        expect(copies).toHaveLength(1)
-        expect(copies[0]!.inputs.map((item) => item.prompt)).toEqual(["first", "second"])
+        expect(Doc.cycleList({ sessionID: forked.id })).toHaveLength(0)
+        expect(Doc.cycleList({ sessionID: chat.id }).map((c) => c.id)).toEqual(cycles.map((c) => c.id))
       }),
     { git: true, config: cfg },
   ),
