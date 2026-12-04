@@ -79,6 +79,8 @@ export namespace Flag {
   export declare const ENK_IMAGE_GENERATION_QUALITY: string | undefined
   // Whether team consent votes need every connected member. The hub injects 0 when the hackathon turned it off.
   export declare const ENK_CONSENT_REQUIRED: boolean
+  // Whether participants may empty the whole workspace. The hub injects 0 when the hackathon turned it off.
+  export declare const ENK_DELETE_ALL_FILES: boolean
   export declare const ENK_SESSION_LIMIT: number
   // Once a session has fallen back this many times it stops granting the primary model any
   // retries: the primary still gets one attempt per turn, so a recovered provider is picked
@@ -269,6 +271,14 @@ Object.defineProperty(Flag, "ENK_IMAGE_GENERATION_LIMIT", {
 Object.defineProperty(Flag, "ENK_CONSENT_REQUIRED", {
   get() {
     return !falsy("ENK_CONSENT_REQUIRED")
+  },
+  enumerable: true,
+  configurable: false,
+})
+
+Object.defineProperty(Flag, "ENK_DELETE_ALL_FILES", {
+  get() {
+    return !falsy("ENK_DELETE_ALL_FILES")
   },
   enumerable: true,
   configurable: false,

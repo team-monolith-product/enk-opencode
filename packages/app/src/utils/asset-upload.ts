@@ -280,3 +280,16 @@ export async function deleteAsset(input: {
     return false
   }
 }
+
+/**
+ * Removes every file in the project except the git folder. Returns false instead of throwing so a
+ * failed delete can be surfaced as a toast without unwinding the caller.
+ */
+export async function deleteAllFiles(input: { client: OpencodeClient; directory: string }): Promise<boolean> {
+  try {
+    await input.client.file.delete({ directory: input.directory })
+    return true
+  } catch {
+    return false
+  }
+}
