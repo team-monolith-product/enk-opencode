@@ -28,7 +28,7 @@ import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { sanitizeProject } from "./global-sync/utils"
 import { formatServerError } from "@/utils/server-errors"
-import { outsideViewer, viewerDenied } from "@/components/viewer-renew"
+import { outsideViewer, viewerDenied } from "@/utils/viewer-guard"
 
 type GlobalStore = {
   ready: boolean

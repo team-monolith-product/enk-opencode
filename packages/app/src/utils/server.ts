@@ -2,6 +2,8 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2/client"
 import { createClient } from "@opencode-ai/sdk/v2/gen/client"
 import type { ServerConnection } from "@/context/server"
 import type { PromptLocale } from "@/utils/prompt-locale"
+import { readonlyViewer } from "@/context/parent-params"
+import { viewerFetch } from "@/utils/viewer-guard"
 
 function basicAuth(server: ServerConnection.HttpBase) {
   if (!server.password) return
@@ -18,6 +20,7 @@ export function createSdkForServer({
 }) {
   return createOpencodeClient({
     ...config,
+    ...(readonlyViewer() ? { fetch: viewerFetch(config.fetch) } : {}),
     headers: { ...config.headers, ...basicAuth(server) },
     baseUrl: server.url,
   })
@@ -31,7 +34,7 @@ function devServerClient(opts: { server: ServerConnection.HttpBase; directory: s
   return createClient({
     baseUrl: opts.server.url,
     throwOnError: true,
-    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    ...(readonlyViewer() ? { fetch: viewerFetch(opts.fetch) } : opts.fetch ? { fetch: opts.fetch } : {}),
     headers: {
       ...basicAuth(opts.server),
       "x-opencode-directory": encodeURIComponent(opts.directory),
