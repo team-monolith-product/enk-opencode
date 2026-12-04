@@ -232,6 +232,25 @@ describe("Viewer.auth", () => {
     expect(seen.length).toBe(before)
   })
 
+  test("참가자 Hub 세션이 있으면 남아 있는 관전 쿠키보다 참가자를 우선한다", async () => {
+    const { cookie } = await enter()
+    const spy = spyOn(HubAuth, "hasSession").mockReturnValue(true)
+    const res = await app().request("/session", { method: "POST", headers: { cookie } })
+    spy.mockRestore()
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ viewer: false })
+    expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=;")
+  })
+
+  test("만료된 관전 세션 기록은 다음 입장 때 정리된다", async () => {
+    const stale = Viewer.seal({ id: "op", name: "운영자" }, Date.now() - Viewer.MAX_AGE_MS + 20)!
+    await app().request("/session", { headers: { cookie: `opencode-viewer-session=${stale}` } })
+    expect(Viewer.tracked()).toContain(Viewer.open(stale)!.sid)
+    await Bun.sleep(40)
+    await enter()
+    expect(Viewer.tracked()).not.toContain(Viewer.open(stale, 0)!.sid)
+  })
+
   test("관전 중이면 /viewer/renew 로 화면 이동 없이 쿠키를 연장한다", async () => {
     const { cookie } = await enter()
     const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
