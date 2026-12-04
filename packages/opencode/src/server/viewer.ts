@@ -251,7 +251,8 @@ export namespace Viewer {
 
   function participantPage(c: Context): boolean {
     const dest = c.req.header("sec-fetch-dest")
-    return c.req.method === "GET" && (dest === "iframe" || dest === "document") && c.req.query("readonly") !== "true"
+    if (c.req.method !== "GET" || (dest !== "iframe" && dest !== "document")) return false
+    return c.req.query("readonly") !== "true" && c.req.query("user") !== undefined
   }
 
   export function auth(): MiddlewareHandler {

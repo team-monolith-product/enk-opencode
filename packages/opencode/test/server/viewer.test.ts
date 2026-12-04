@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import path from "node:path"
 import { Hono } from "hono"
 import { HubAuth } from "../../src/server/hub-auth"
@@ -242,25 +242,36 @@ describe("Viewer.auth", () => {
     expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=;")
   })
 
-  test("readonly 없이 화면을 열면 남은 관전 쿠키를 버리고 참가자 로그인으로 넘긴다", async () => {
+  test("readonly 없이 참가자 주소(user=)로 화면을 열면 남은 관전 쿠키를 버리고 참가자 로그인으로 넘긴다", async () => {
     const { cookie } = await enter()
-    const page = await app().request("/session/abc", { headers: { cookie, ...iframe } })
+    const page = await app().request("/session/abc?user=a||팀원", { headers: { cookie, ...iframe } })
     expect(await page.json()).toEqual({ viewer: false })
     expect(page.headers.get("set-cookie")).toStartWith("opencode-viewer-session=;")
 
-    const viewer = await app().request("/session/abc?readonly=true", { headers: { cookie, ...iframe } })
+    const viewer = await app().request("/session/abc?user=op||운영자&readonly=true", { headers: { cookie, ...iframe } })
     expect(await viewer.json()).toEqual({ viewer: true })
     const api = await app().request("/session", { headers: { cookie } })
     expect(await api.json()).toEqual({ viewer: true })
   })
 
+  test("관전 화면을 파라미터 없는 주소로 새로 고쳐도 관전이 유지된다", async () => {
+    const { cookie } = await enter()
+    const reload = await app().request("/L2hvbWU/session/abc", { headers: { cookie, ...iframe } })
+    expect(await reload.json()).toEqual({ viewer: true })
+    expect(reload.headers.get("set-cookie")).toBeNull()
+  })
+
   test("만료된 관전 세션 기록은 다음 입장 때 정리된다", async () => {
-    const stale = Viewer.seal({ id: "op", name: "운영자" }, Date.now() - Viewer.MAX_AGE_MS + 20)!
-    await app().request("/session", { headers: { cookie: `opencode-viewer-session=${stale}` } })
-    expect(Viewer.tracked()).toContain(Viewer.open(stale)!.sid)
-    await Bun.sleep(40)
-    await enter()
-    expect(Viewer.tracked()).not.toContain(Viewer.open(stale, 0)!.sid)
+    const { cookie } = await enter()
+    const sid = Viewer.open(cookie.slice(cookie.indexOf("=") + 1))!.sid
+    expect(Viewer.tracked()).toContain(sid)
+    setSystemTime(new Date(Date.now() + Viewer.MAX_AGE_MS + 1000))
+    try {
+      await enter()
+    } finally {
+      setSystemTime()
+    }
+    expect(Viewer.tracked()).not.toContain(sid)
   })
 
   test("관전 중이면 /viewer/renew 로 화면 이동 없이 쿠키를 연장한다", async () => {
