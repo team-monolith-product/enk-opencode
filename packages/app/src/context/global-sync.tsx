@@ -28,6 +28,7 @@ import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { sanitizeProject } from "./global-sync/utils"
 import { formatServerError } from "@/utils/server-errors"
+import { outsideViewer, viewerDenied } from "@/components/viewer-renew"
 
 type GlobalStore = {
   ready: boolean
@@ -191,6 +192,7 @@ function createGlobalSync() {
   }
 
   async function loadSessions(directory: string) {
+    if (outsideViewer(directory)) return
     const pending = sessionLoads.get(directory)
     if (pending) return pending
 
@@ -241,6 +243,7 @@ function createGlobalSync() {
       })
       .catch((err) => {
         console.error("Failed to load sessions", err)
+        if (viewerDenied(err)) return
         const project = getFilename(directory)
         showToast({
           variant: "error",
