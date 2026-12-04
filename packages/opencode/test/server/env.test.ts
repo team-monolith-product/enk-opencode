@@ -5,6 +5,7 @@ describe("EnvRoutes", () => {
   const prevModel = process.env["ENK_AI_MODEL"]
   const prevVariant = process.env["ENK_AI_MODEL_VARIANT"]
   const prevConsent = process.env["ENK_CONSENT_REQUIRED"]
+  const prevDeleteAll = process.env["ENK_DELETE_ALL_FILES"]
 
   afterEach(() => {
     if (prevModel === undefined) delete process.env["ENK_AI_MODEL"]
@@ -13,6 +14,8 @@ describe("EnvRoutes", () => {
     else process.env["ENK_AI_MODEL_VARIANT"] = prevVariant
     if (prevConsent === undefined) delete process.env["ENK_CONSENT_REQUIRED"]
     else process.env["ENK_CONSENT_REQUIRED"] = prevConsent
+    if (prevDeleteAll === undefined) delete process.env["ENK_DELETE_ALL_FILES"]
+    else process.env["ENK_DELETE_ALL_FILES"] = prevDeleteAll
   })
 
   test("returns ENK ai model fields", async () => {
@@ -46,5 +49,15 @@ describe("EnvRoutes", () => {
     delete process.env["ENK_CONSENT_REQUIRED"]
     const on = await (await EnvRoutes().request("/")).json()
     expect(on.consentRequired).toBeUndefined()
+  })
+
+  test("exposes deleteAllFiles false only when deleting all files is turned off", async () => {
+    process.env["ENK_DELETE_ALL_FILES"] = "0"
+    const off = await (await EnvRoutes().request("/")).json()
+    expect(off.deleteAllFiles).toBe(false)
+
+    delete process.env["ENK_DELETE_ALL_FILES"]
+    const on = await (await EnvRoutes().request("/")).json()
+    expect(on.deleteAllFiles).toBeUndefined()
   })
 })

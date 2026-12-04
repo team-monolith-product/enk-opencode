@@ -5,7 +5,9 @@ import fs from "fs/promises"
 import path from "path"
 import z from "zod"
 import { File } from "../../file"
+import { Flag } from "../../flag/flag"
 import { Assets } from "../../file/assets"
+import { FileRemove } from "../../file/remove"
 import { Ripgrep } from "../../file/ripgrep"
 import { LSP } from "../../lsp"
 import { Instance } from "../../project/instance"
@@ -402,6 +404,29 @@ export const FileRoutes = lazy(() =>
         if (!target) throw new HTTPException(400, { message: "Invalid path" })
         await fs.rm(target, { recursive: true, force: true })
         Assets.invalidate()
+        return c.json(true)
+      },
+    )
+    .delete(
+      "/file",
+      describeRoute({
+        summary: "Delete files",
+        description: `Delete every file in the project directory. The ${FileRemove.PROTECTED.join(", ")} folder is never deleted.`,
+        operationId: "file.delete",
+        responses: {
+          200: {
+            description: "Deleted",
+            content: {
+              "application/json": {
+                schema: resolver(z.boolean()),
+              },
+            },
+          },
+        },
+      }),
+      async (c) => {
+        if (!Flag.ENK_DELETE_ALL_FILES) throw new HTTPException(403, { message: "Deleting all files is turned off" })
+        await FileRemove.clear()
         return c.json(true)
       },
     ),
