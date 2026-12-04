@@ -94,6 +94,7 @@ describe("Viewer.auth", () => {
     expect((await call("/session/abc/abort", { method: "POST" })).status).toBe(403)
     expect((await call("/session/abc", { method: "DELETE" })).status).toBe(403)
     expect((await call("/file/content", { method: "PATCH" })).status).toBe(403)
+    expect((await call("/file", { method: "DELETE" })).status).toBe(403)
     expect((await call("/pty")).status).toBe(403)
     expect((await call("/env-file/OPENAI_API_KEY/value")).status).toBe(200)
     expect((await call("/provider/auth")).status).toBe(403)
