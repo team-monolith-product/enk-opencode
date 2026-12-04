@@ -242,6 +242,18 @@ describe("Viewer.auth", () => {
     expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=;")
   })
 
+  test("readonly 없이 화면을 열면 남은 관전 쿠키를 버리고 참가자 로그인으로 넘긴다", async () => {
+    const { cookie } = await enter()
+    const page = await app().request("/session/abc", { headers: { cookie, ...iframe } })
+    expect(await page.json()).toEqual({ viewer: false })
+    expect(page.headers.get("set-cookie")).toStartWith("opencode-viewer-session=;")
+
+    const viewer = await app().request("/session/abc?readonly=true", { headers: { cookie, ...iframe } })
+    expect(await viewer.json()).toEqual({ viewer: true })
+    const api = await app().request("/session", { headers: { cookie } })
+    expect(await api.json()).toEqual({ viewer: true })
+  })
+
   test("만료된 관전 세션 기록은 다음 입장 때 정리된다", async () => {
     const stale = Viewer.seal({ id: "op", name: "운영자" }, Date.now() - Viewer.MAX_AGE_MS + 20)!
     await app().request("/session", { headers: { cookie: `opencode-viewer-session=${stale}` } })
