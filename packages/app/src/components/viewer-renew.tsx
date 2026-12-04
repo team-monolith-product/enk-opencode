@@ -27,8 +27,7 @@ export function entryDirectory(pathname: string, base: string): string | undefin
   return segment ? decode64(segment) : undefined
 }
 
-const viewerDirectory =
-  typeof window === "undefined" ? undefined : entryDirectory(location.pathname, document.baseURI)
+const viewerDirectory = typeof window === "undefined" ? undefined : entryDirectory(location.pathname, document.baseURI)
 
 const trim = (path: string) => path.replace(/\/+$/, "")
 
