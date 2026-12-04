@@ -249,6 +249,11 @@ export namespace Viewer {
     return strip(c, true)
   }
 
+  function participantPage(c: Context): boolean {
+    const dest = c.req.header("sec-fetch-dest")
+    return c.req.method === "GET" && (dest === "iframe" || dest === "document") && c.req.query("readonly") !== "true"
+  }
+
   export function auth(): MiddlewareHandler {
     return async (c, next) => {
       if (c.req.method === "OPTIONS") return next()
@@ -257,7 +262,7 @@ export namespace Viewer {
       if (ticket !== undefined) return enter(c, ticket)
 
       const value = getCookie(c, COOKIE)
-      if (value && HubAuth.hasSession(c)) {
+      if (value && (participantPage(c) || HubAuth.hasSession(c))) {
         deleteCookie(c, COOKIE, { path: prefix() || "/" })
         return next()
       }
