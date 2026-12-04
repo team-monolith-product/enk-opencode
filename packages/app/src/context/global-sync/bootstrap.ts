@@ -21,6 +21,7 @@ import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
+import { viewerDenied } from "@/components/viewer-renew"
 
 type GlobalStore = {
   ready: boolean
@@ -369,6 +370,8 @@ export async function bootstrapDirectory(input: {
   const errs = errors(await runAll(fast))
   if (errs.length > 0) {
     console.error("Failed to bootstrap instance", errs[0])
+  }
+  if (errs.length > 0 && !viewerDenied(errs[0])) {
     const project = getFilename(input.directory)
     showToast({
       variant: "error",
@@ -381,6 +384,8 @@ export async function bootstrapDirectory(input: {
   const slowErrs = errors(await runAll(slow))
   if (slowErrs.length > 0) {
     console.error("Failed to finish bootstrap instance", slowErrs[0])
+  }
+  if (slowErrs.length > 0 && !viewerDenied(slowErrs[0])) {
     const project = getFilename(input.directory)
     showToast({
       variant: "error",
@@ -402,6 +407,7 @@ export async function bootstrapDirectory(input: {
     .catch((err) => {
       if (providerRev.get(input.directory) !== rev) return
       console.error("Failed to refresh provider list", err)
+      if (viewerDenied(err)) return
       const project = getFilename(input.directory)
       showToast({
         variant: "error",
