@@ -5,6 +5,7 @@ import { Log } from "@/util/log"
 import { BusEvent } from "@/bus/bus-event"
 import { Bus } from "@/bus"
 import { AsyncQueue } from "../../util/queue"
+import { Viewer } from "../viewer"
 
 const log = Log.create({ service: "server" })
 
@@ -56,11 +57,16 @@ export const EventRoutes = () =>
           if (done) return
           done = true
           clearInterval(heartbeat)
+          unwatch()
           unsub()
           q.push(null)
           log.info("event disconnected")
         }
 
+        const unwatch = Viewer.watch(c.req.raw, () => {
+          q.push(JSON.stringify({ type: Viewer.EXPIRED_EVENT, properties: {} }))
+          stop()
+        })
         const unsub = Bus.subscribeAll((event) => {
           q.push(JSON.stringify(event))
           if (event.type === Bus.InstanceDisposed.type) {

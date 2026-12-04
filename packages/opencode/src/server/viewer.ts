@@ -1,0 +1,294 @@
+import type { Context, MiddlewareHandler } from "hono"
+import { createHmac, timingSafeEqual } from "node:crypto"
+import { deleteCookie, getCookie, setCookie } from "hono/cookie"
+import z from "zod"
+import { Rails } from "../enk/rails"
+import { ServeTargets } from "../enk/serve-targets"
+import { Flag } from "../flag/flag"
+import { Filesystem } from "../util/filesystem"
+import { lazy } from "../util/lazy"
+import { Log } from "../util/log"
+import { HubActivity } from "./hub-activity"
+import { HubAuth } from "./hub-auth"
+
+export namespace Viewer {
+  const log = Log.create({ service: "viewer" })
+
+  export const QUERY = "viewer_ticket"
+  const COOKIE = "opencode-viewer-session"
+  export const RENEW_PATH = "/viewer/renew"
+  const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
+  const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
+  export const CHECK_INTERVAL_MS = 5 * 60 * 1000
+  export const MAX_AGE_MS = 30 * 60 * 1000
+  export const LIFETIME_MS = 12 * 60 * 60 * 1000
+  export const WATCH_MS = 60 * 1000
+  export const EXPIRED_EVENT = "server.viewer.expired"
+  const TIMEOUT_MS = 10_000
+
+  export const Info = z.object({ id: z.string(), name: z.string() })
+  export type Info = z.infer<typeof Info>
+
+  const Payload = Info.extend({ exp: z.number(), iat: z.number(), sid: z.string() })
+  export type Session = z.infer<typeof Payload>
+
+  const marked = new WeakMap<Request, Session>()
+  const expiry = new Map<string, number>()
+  const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
+
+  const SOCKETS = [
+    /^\/doc\/[^/]+\/connect$/i,
+    /^\/session\/[^/]+\/prompt-doc\/submit\/connect$/i,
+    /^\/session\/[^/]+\/question\/submit\/connect$/i,
+    /^\/session\/[^/]+\/question\/draft\/connect$/i,
+  ]
+
+  const HIDDEN = [
+    /^\/pty(\/|$)/i,
+    /^\/provider\/auth$/i,
+    /^\/auth(\/|$)/i,
+    /^\/tui(\/|$)/i,
+    /^\/github\/repositories$/i,
+  ]
+
+  export function tracked(): string[] {
+    return [...expiry.keys()]
+  }
+
+  export function is(req: Request): boolean {
+    return marked.has(req)
+  }
+
+  export function allowed(method: string, path: string, upgrade: boolean): boolean {
+    if (upgrade) return method === "GET" && SOCKETS.some((rule) => rule.test(path))
+    if (method !== "GET" && method !== "HEAD") return false
+    return !HIDDEN.some((rule) => rule.test(path))
+  }
+
+  function prefix(): string {
+    return Flag.JUPYTERHUB_SERVICE_PREFIX?.replace(/\/+$/, "") ?? ""
+  }
+
+  function relative(path: string): string {
+    const base = prefix()
+    if (base && (path === base || path.startsWith(base + "/"))) return path.slice(base.length) || "/"
+    return path
+  }
+
+  function decode(value: string): string {
+    try {
+      return decodeURIComponent(value)
+    } catch {
+      return value
+    }
+  }
+
+  const roots = lazy(() => {
+    const dirs = [ServeTargets.project()?.dir, ServeTargets.tutorial()?.dir].filter((dir): dir is string => !!dir)
+    return (dirs.length ? dirs : [process.cwd()]).map((dir) => Filesystem.resolve(dir))
+  })
+
+  export function scoped(directory: string | undefined, workspace: string | undefined): boolean {
+    if (workspace) return false
+    if (!directory) return true
+    const dir = Filesystem.resolve(decode(directory))
+    return roots().some((root) => Filesystem.contains(root, dir))
+  }
+
+  function secret(): string | undefined {
+    return process.env["ENK_AI_USAGE_TOKEN"] || undefined
+  }
+
+  function sign(body: string, key: string): string {
+    return createHmac("sha256", key).update(body).digest("base64url")
+  }
+
+  export function seal(info: Info, now = Date.now(), iat = now, sid: string = crypto.randomUUID()): string | undefined {
+    const key = secret()
+    if (!key) return
+    const exp = Math.min(now + MAX_AGE_MS, iat + LIFETIME_MS)
+    if (exp <= now) return
+    const body = Buffer.from(JSON.stringify({ id: info.id, name: info.name, exp, iat, sid })).toString("base64url")
+    return `${body}.${sign(body, key)}`
+  }
+
+  export function open(value: string | undefined, now = Date.now()): Session | undefined {
+    const key = secret()
+    if (!key || !value) return
+    const [body, mac] = value.split(".")
+    if (!body || !mac) return
+    const expected = Buffer.from(sign(body, key))
+    const actual = Buffer.from(mac)
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return
+    try {
+      const parsed = Payload.safeParse(JSON.parse(Buffer.from(body, "base64url").toString()))
+      if (!parsed.success || parsed.data.exp <= now) return
+      return parsed.data
+    } catch {
+      return
+    }
+  }
+
+  export async function verify(ticket: string): Promise<Info | undefined> {
+    const endpoint = Rails.endpoint(VERIFY_ROUTE)
+    if (!endpoint || !ticket) return
+    try {
+      const res = await fetch(endpoint.url, {
+        method: "POST",
+        headers: { ...endpoint.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      if (!res.ok) {
+        log.warn("ticket rejected", { status: res.status })
+        return
+      }
+      const parsed = z.object({ viewer: Info }).safeParse(await res.json())
+      return parsed.success ? parsed.data.viewer : undefined
+    } catch (error) {
+      log.error("ticket verify error", { error })
+      return
+    }
+  }
+
+  async function recheck(id: string): Promise<boolean | undefined> {
+    const endpoint = Rails.endpoint(CHECK_ROUTE)
+    if (!endpoint) return false
+    try {
+      const res = await fetch(endpoint.url, {
+        method: "POST",
+        headers: { ...endpoint.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: id }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      })
+      if (res.ok) return true
+      if (res.status === 401 || res.status === 403) return false
+      log.warn("viewer check failed", { status: res.status })
+      return undefined
+    } catch (error) {
+      log.error("viewer check error", { error })
+      return undefined
+    }
+  }
+
+  export async function authorized(id: string, now = Date.now()): Promise<boolean> {
+    const cached = checks.get(id)
+    if (cached && now - cached.at < CHECK_INTERVAL_MS) return cached.ok
+    if (cached?.pending) return cached.pending
+    const pending = recheck(id).then((result) => {
+      const ok = result ?? cached?.ok ?? false
+      checks.set(id, { ok, at: Date.now() })
+      return ok
+    })
+    checks.set(id, { ok: cached?.ok ?? false, at: cached?.at ?? 0, pending })
+    return pending
+  }
+
+  function prune(now: number) {
+    for (const [sid, exp] of expiry) if (exp <= now) expiry.delete(sid)
+    for (const [id, check] of checks) if (!check.pending && now - check.at > MAX_AGE_MS) checks.delete(id)
+  }
+
+  function remember(session: Session) {
+    prune(Date.now())
+    expiry.set(session.sid, Math.max(expiry.get(session.sid) ?? 0, session.exp))
+  }
+
+  export function watch(req: Request, close: () => void, every = WATCH_MS): () => void {
+    const session = marked.get(req)
+    if (!session) return () => {}
+    const timer = setInterval(() => {
+      void (async () => {
+        const alive = Date.now() < (expiry.get(session.sid) ?? session.exp) && (await authorized(session.id))
+        if (alive) return
+        clearInterval(timer)
+        log.info("viewer stream closed", { viewer: session.id })
+        close()
+      })()
+    }, every)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }
+
+  function strip(c: Context, readonly: boolean): Response {
+    const url = new URL(c.req.url)
+    url.searchParams.delete(QUERY)
+    if (readonly) url.searchParams.set("readonly", "true")
+    const path = "/" + relative(c.req.path).replace(/^\/+/, "")
+    return c.redirect(`${prefix()}${path}${url.search}`)
+  }
+
+  function issue(c: Context, value: string) {
+    const session = open(value)
+    if (session) remember(session)
+    setCookie(c, COOKIE, value, {
+      path: prefix() || "/",
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: c.req.url.startsWith("https") || c.req.header("x-forwarded-proto") === "https",
+      maxAge: MAX_AGE_MS / 1000,
+    })
+  }
+
+  async function enter(c: Context, ticket: string): Promise<Response> {
+    if (c.req.method !== "GET") return c.text("Forbidden", 403)
+    if (c.req.header("sec-fetch-dest") !== "iframe") return c.text("Forbidden", 403)
+    if (HubAuth.hasSession(c)) return strip(c, false)
+
+    const info = await verify(ticket)
+    const value = info && seal(info)
+    if (!info || !value) {
+      const current = open(getCookie(c, COOKIE))
+      if (current && (await authorized(current.id))) return strip(c, true)
+      return c.text("Forbidden", 403)
+    }
+
+    issue(c, value)
+    checks.set(info.id, { ok: true, at: Date.now() })
+    log.info("viewer entered", { viewer: info.id })
+    return strip(c, true)
+  }
+
+  function participantPage(c: Context): boolean {
+    const dest = c.req.header("sec-fetch-dest")
+    if (c.req.method !== "GET" || (dest !== "iframe" && dest !== "document")) return false
+    return c.req.query("readonly") !== "true" && c.req.query("user") !== undefined
+  }
+
+  export function auth(): MiddlewareHandler {
+    return async (c, next) => {
+      if (c.req.method === "OPTIONS") return next()
+
+      const ticket = c.req.query(QUERY)
+      if (ticket !== undefined) return enter(c, ticket)
+
+      const value = getCookie(c, COOKIE)
+      if (value && (participantPage(c) || HubAuth.hasSession(c))) {
+        deleteCookie(c, COOKIE, { path: prefix() || "/" })
+        return next()
+      }
+      const session = open(value)
+      if (!session) return next()
+      if (!(await authorized(session.id))) {
+        deleteCookie(c, COOKIE, { path: prefix() || "/" })
+        return c.json({ error: "readonly viewer revoked" }, 403)
+      }
+
+      remember(session)
+      marked.set(c.req.raw, session)
+      HubActivity.untrack(c.req.raw)
+      if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
+        const value = seal(session, Date.now(), session.iat, session.sid)
+        if (!value) return c.json({ error: "readonly viewer expired" }, 403)
+        issue(c, value)
+        return c.json({ ok: true })
+      }
+      const directory = c.req.query("directory") || c.req.header("x-opencode-directory")
+      const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
+      if (!allowed(c.req.method, relative(c.req.path), !!c.req.header("upgrade")) || !scoped(directory, workspace)) {
+        return c.json({ error: "readonly viewer" }, 403)
+      }
+      return next()
+    }
+  }
+}

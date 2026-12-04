@@ -3,6 +3,7 @@ import { getCookie, setCookie } from "hono/cookie"
 import { basicAuth } from "hono/basic-auth"
 import { Flag } from "../flag/flag"
 import { Log } from "../util/log"
+import { Viewer } from "./viewer"
 
 /**
  * AIDEV-NOTE: JupyterHub singleuser 서버용 OAuth2 Authorization Code 흐름의 TypeScript 구현.
@@ -39,6 +40,11 @@ export namespace HubAuth {
 
   // AIDEV-NOTE: in-memory 세션 캐시. pod 재시작 시 초기화되며, Hub OAuth 재인증이 발생한다.
   const sessions = new Map<string, Session>()
+
+  export function hasSession(c: Context): boolean {
+    const sid = getCookie(c, COOKIE)
+    return !!sid && sessions.has(sid)
+  }
 
   export function enabled(): boolean {
     return !!(Flag.JUPYTERHUB_API_URL && Flag.JUPYTERHUB_API_TOKEN && Flag.JUPYTERHUB_USER)
@@ -81,7 +87,7 @@ export namespace HubAuth {
       const res = await fetch(api("/oauth2/token"), {
         method: "POST",
         headers: {
-          "Authorization": `token ${Flag.JUPYTERHUB_API_TOKEN}`,
+          Authorization: `token ${Flag.JUPYTERHUB_API_TOKEN}`,
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({
@@ -207,6 +213,7 @@ export namespace HubAuth {
       if (c.req.method === "OPTIONS") return next()
       if (c.req.path === "/oauth_callback") return next()
       if (c.req.header(INTERNAL_HEADER) === INTERNAL_TOKEN) return next()
+      if (Viewer.is(c.req.raw)) return next()
 
       const password = Flag.OPENCODE_SERVER_PASSWORD
       const username = Flag.OPENCODE_SERVER_USERNAME ?? "opencode"
