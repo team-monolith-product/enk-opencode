@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test"
-import { entryDirectory, outsideViewer, parentOrigin, renewViewer, VIEWER_RENEW_MS, viewerDenied } from "./viewer-renew"
+import { parentOrigin, renewViewer, VIEWER_RENEW_MS } from "./viewer-renew"
 
 const original = globalThis.fetch
 
@@ -53,29 +53,5 @@ describe("parentOrigin", () => {
   test("알 수 없으면 undefined 라 알림을 보내지 않는다", () => {
     expect(parentOrigin(undefined, "")).toBeUndefined()
     expect(parentOrigin([], "not a url")).toBeUndefined()
-  })
-})
-
-describe("관전 작업 폴더", () => {
-  const base = "https://opencode.example/user/team/"
-  const dir = "/home/jovyan/fs/teams/444/tutorial-directory"
-  const encoded = Buffer.from(dir).toString("base64url")
-
-  test("입장 주소의 첫 경로에서 작업 폴더를 읽는다", () => {
-    expect(entryDirectory(`/user/team/${encoded}/session/abc`, base)).toBe(dir)
-    expect(entryDirectory("/other/path", base)).toBeUndefined()
-  })
-
-  test("관전 중이면 다른 팀 폴더는 건너뛴다", () => {
-    expect(outsideViewer("/home/jovyan/fs/teams/243/", true, dir)).toBe(true)
-    expect(outsideViewer(dir + "/", true, dir)).toBe(false)
-    expect(outsideViewer("/home/jovyan/fs/teams/243/", false, dir)).toBe(false)
-    expect(outsideViewer("/home/jovyan/fs/teams/243/", true, undefined)).toBe(false)
-  })
-
-  test("관전 403 오류만 조용히 넘긴다", () => {
-    expect(viewerDenied({ error: "readonly viewer" })).toBe(true)
-    expect(viewerDenied({ error: "other" })).toBe(false)
-    expect(viewerDenied(new Error("x"))).toBe(false)
   })
 })

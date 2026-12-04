@@ -21,7 +21,7 @@ import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
-import { viewerDenied } from "@/components/viewer-renew"
+import { viewerDenied } from "@/utils/viewer-guard"
 
 type GlobalStore = {
   ready: boolean

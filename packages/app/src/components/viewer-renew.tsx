@@ -1,7 +1,6 @@
 import { onCleanup, onMount } from "solid-js"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { readonlyViewer } from "@/context/parent-params"
-import { decode64 } from "@/utils/base64"
 
 export const VIEWER_RENEW_MS = 10 * 60 * 1000
 export const VIEWER_EXPIRED = "opencode.viewer.expired"
@@ -18,25 +17,6 @@ export async function renewViewer(base = document.baseURI): Promise<boolean | un
   } catch {
     return undefined
   }
-}
-
-export function entryDirectory(pathname: string, base: string): string | undefined {
-  const root = new URL(base).pathname
-  if (!pathname.startsWith(root)) return
-  const segment = pathname.slice(root.length).split("/")[0]
-  return segment ? decode64(segment) : undefined
-}
-
-const viewerDirectory = typeof window === "undefined" ? undefined : entryDirectory(location.pathname, document.baseURI)
-
-const trim = (path: string) => path.replace(/\/+$/, "")
-
-export function outsideViewer(directory: string, readonly = readonlyViewer(), current = viewerDirectory): boolean {
-  return readonly && !!current && trim(directory) !== trim(current)
-}
-
-export function viewerDenied(error: unknown): boolean {
-  return (error as { error?: unknown } | null)?.error === "readonly viewer"
 }
 
 export function parentOrigin(
