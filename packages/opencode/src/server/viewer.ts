@@ -51,6 +51,10 @@ export namespace Viewer {
     /^\/github\/repositories$/i,
   ]
 
+  export function tracked(): string[] {
+    return [...expiry.keys()]
+  }
+
   export function is(req: Request): boolean {
     return marked.has(req)
   }
@@ -180,7 +184,13 @@ export namespace Viewer {
     return pending
   }
 
+  function prune(now: number) {
+    for (const [sid, exp] of expiry) if (exp <= now) expiry.delete(sid)
+    for (const [id, check] of checks) if (!check.pending && now - check.at > MAX_AGE_MS) checks.delete(id)
+  }
+
   function remember(session: Session) {
+    prune(Date.now())
     expiry.set(session.sid, Math.max(expiry.get(session.sid) ?? 0, session.exp))
   }
 
@@ -246,7 +256,12 @@ export namespace Viewer {
       const ticket = c.req.query(QUERY)
       if (ticket !== undefined) return enter(c, ticket)
 
-      const session = open(getCookie(c, COOKIE))
+      const value = getCookie(c, COOKIE)
+      if (value && HubAuth.hasSession(c)) {
+        deleteCookie(c, COOKIE, { path: prefix() || "/" })
+        return next()
+      }
+      const session = open(value)
       if (!session) return next()
       if (!(await authorized(session.id))) {
         deleteCookie(c, COOKIE, { path: prefix() || "/" })
