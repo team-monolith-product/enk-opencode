@@ -286,13 +286,25 @@ function derive(
   const memberIDs = [anchorID, ...links.map((item) => item.id)]
   // Members in the order they were stored (rowid), never by timestamp — see RunLink.
   const members = db
-    .select({ id: MessageTable.id, time_created: MessageTable.time_created, row: sql<number>`rowid` })
+    .select({
+      id: MessageTable.id,
+      session_id: MessageTable.session_id,
+      time_created: MessageTable.time_created,
+      row: sql<number>`rowid`,
+    })
     .from(MessageTable)
     .where(inArray(MessageTable.id, memberIDs as MessageID[]))
     .all()
     .sort((a, b) => a.row - b.row)
   const anchor = members.find((m) => m.id === anchorID)
   if (!anchor) return
+  // Never record across sessions: an anchor from another session (e.g. a forked answer whose
+  // parentID still points at the original) would otherwise take over that session's cycle, since
+  // the cycle below is found by its globally unique anchor and rewritten with this session.
+  if (anchor.session_id !== sessionID) {
+    log.warn("skipped cycle: anchor in another session", { session: sessionID, anchorSession: anchor.session_id })
+    return
+  }
   const memberSet = new Set<string>(memberIDs)
 
   // A message linked into this run may have answered steps recorded as a cycle of its own before the
