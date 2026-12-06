@@ -6,6 +6,7 @@ import { Doc } from "./index"
 import { ActorID, DocID, SubmitID } from "./schema"
 import { SessionID } from "@/session/schema"
 import { errors } from "../server/error"
+import { Viewer } from "../server/viewer"
 import { HistorySync } from "@/enk/history-sync"
 import { failures, ok } from "../server/enk-responses"
 
@@ -272,6 +273,7 @@ export const SessionDocRoutes = () =>
 
         let handle: ((() => void) & { pong: () => void }) | undefined
 
+        let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
@@ -279,11 +281,12 @@ export const SessionDocRoutes = () =>
               ws.close()
               return
             }
+            unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
             handle = Doc.submitConnect({
               sessionID: param.sessionID,
               docID: query.docID,
               actorID: query.actorID,
-              observer: query.observer,
+              observer: query.observer || Viewer.is(c.req.raw),
               peer: {
                 send: (data) => {
                   if (socket.readyState === 1) socket.send(data)
@@ -297,6 +300,7 @@ export const SessionDocRoutes = () =>
             if (isPong(event.data)) handle?.pong()
           },
           onClose() {
+            unwatch?.()
             handle?.()
           },
         }
@@ -382,6 +386,7 @@ export const SessionDocRoutes = () =>
         }
 
         let handle: ((() => void) & { pong: () => void }) | undefined
+        let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
@@ -389,11 +394,12 @@ export const SessionDocRoutes = () =>
               ws.close()
               return
             }
+            unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
             handle = Doc.questionSubmitConnect({
               sessionID: param.sessionID,
               requestID: query.requestID,
               actorID: query.actorID,
-              observer: query.observer,
+              observer: query.observer || Viewer.is(c.req.raw),
               peer: { send: (data) => { if (socket.readyState === 1) socket.send(data) }, close: () => socket.close() },
             })
           },
@@ -402,6 +408,7 @@ export const SessionDocRoutes = () =>
             if (isPong(event.data)) handle?.pong()
           },
           onClose() {
+            unwatch?.()
             handle?.()
           },
         }
@@ -438,7 +445,9 @@ export const SessionDocRoutes = () =>
           z.object({ type: z.literal("presence"), entry: Doc.QuestionPresenceEntry }),
         ])
 
+        const viewer = Viewer.is(c.req.raw)
         let handle: ((() => void) & { pong: () => void }) | undefined
+        let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
@@ -446,6 +455,7 @@ export const SessionDocRoutes = () =>
               ws.close()
               return
             }
+            unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
             handle = Doc.questionDraftConnect({
               sessionID: param.sessionID,
               requestID: query.requestID,
@@ -459,6 +469,7 @@ export const SessionDocRoutes = () =>
               handle?.pong()
               return
             }
+            if (viewer) return
             let parsed: z.infer<typeof Inbound>
             try {
               parsed = Inbound.parse(JSON.parse(event.data))
@@ -472,6 +483,7 @@ export const SessionDocRoutes = () =>
             Doc.questionPresenceSet({ sessionID: param.sessionID, requestID: query.requestID, entry: parsed.entry })
           },
           onClose() {
+            unwatch?.()
             handle?.()
           },
         }
@@ -511,6 +523,7 @@ export const SessionDocRoutes = () =>
         ])
 
         let handle: ((() => void) & { pong: () => void }) | undefined
+        let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
@@ -518,6 +531,7 @@ export const SessionDocRoutes = () =>
               ws.close()
               return
             }
+            unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
             // 참여자가 아니면 connect 가 소켓을 닫고 undefined 를 준다(관전자 차단).
             handle = Doc.envDraftConnect({
               sessionID: param.sessionID,
@@ -553,6 +567,7 @@ export const SessionDocRoutes = () =>
             Doc.envPresenceSet({ sessionID: param.sessionID, requestID: query.requestID, entry: parsed.entry })
           },
           onClose() {
+            unwatch?.()
             handle?.()
           },
         }

@@ -115,8 +115,15 @@ export interface ToastOptions {
   actions?: ToastAction[]
 }
 
+let toastFilter: ((options: ToastOptions) => boolean) | undefined
+
+export function setToastFilter(filter: ((options: ToastOptions) => boolean) | undefined) {
+  toastFilter = filter
+}
+
 export function showToast(options: ToastOptions | string) {
   const opts = typeof options === "string" ? { description: options } : options
+  if (toastFilter && !toastFilter(opts)) return -1
   return toaster.show((props) => (
     <Toast
       toastId={props.toastId}

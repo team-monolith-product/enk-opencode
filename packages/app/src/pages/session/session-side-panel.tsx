@@ -12,6 +12,7 @@ import { ConstrainDragYAxis, getDraggableId } from "@/utils/solid-dnd"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 
 import FileTree from "@/components/file-tree"
+import { readonlyViewer } from "@/context/parent-params"
 import {
   AssetUploadButton,
   AssetUploadProgress,
@@ -544,13 +545,15 @@ export function SessionSidePanel(props: {
                   </Show>
                   {/* 업로드는 프롬프트 첨부(10개·25MB)와 별개 경로라 눈에 보이는 버튼으로 노출한다.
                     파일은 __assets__ 로 그대로 저장되고 AI 를 거치지 않는다. */}
-                  <div class="flex items-center justify-between -mx-1">
-                    <AssetUploadButton upload={assetUpload} />
-                    <Show when={sync.data.env.deleteAllFiles !== false}>
-                      <FileDeleteAllButton upload={assetUpload} />
-                    </Show>
-                  </div>
-                  <AssetUploadProgress upload={assetUpload} />
+                  <Show when={!readonlyViewer()}>
+                    <div class="flex items-center justify-between -mx-1">
+                      <AssetUploadButton upload={assetUpload} />
+                      <Show when={sync.data.env.deleteAllFiles !== false}>
+                        <FileDeleteAllButton upload={assetUpload} />
+                      </Show>
+                    </div>
+                    <AssetUploadProgress upload={assetUpload} />
+                  </Show>
                 </div>
                 <Tabs
                   variant="pill"
@@ -619,7 +622,7 @@ export function SessionSidePanel(props: {
                           contextLabel={language.t("session.files.addToContext")}
                           contextFolderLabel={language.t("session.files.addFolderToContext")}
                           deletable={assetUpload.deletable}
-                          onDelete={assetUpload.remove}
+                          onDelete={readonlyViewer() ? undefined : assetUpload.remove}
                           deleteLabel={language.t("session.files.delete.label")}
                         />
                       </Match>
