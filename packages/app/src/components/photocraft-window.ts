@@ -144,7 +144,11 @@ export function openPhotocraftWindow(input: {
   let tick = 0
   let checking = false
   const reconcile = () => {
-    if (!ready || checking || ++tick % 3) return
+    if (!ready) return
+    // 3초 사이에 시작해 끝난 편집, 연결이 끊긴 사이 끝난 편집은 잠금 변화로 보이지 않는다. 원본 내용도
+    // 가끔(15초) 받아 해시를 견준다. 이미지를 통째로 받으므로 잠금 확인보다 드물게 한다.
+    if (tick % 15 === 14) session.checkRemote()
+    if (checking || ++tick % 3) return
     checking = true
     const before = seen
     void input
@@ -397,12 +401,23 @@ function createSession(
 
   // AI 편집이 끝나 원본이 바뀌었다. 손대지 않은 창은 새 내용으로 다시 열고, 편집 중인 창은 그대로 둔 채 알린다
   // (저장하면 덮어쓸지 묻는다).
+  // 이미 알린 원본(해시). 사용자가 배너를 닫았으면 같은 변경으로 다시 띄우지 않는다.
+  let announced: string | undefined
+  let comparing = false
   const remoteChanged = async () => {
-    const latest = await input.readCurrent().catch(() => undefined)
-    if (!latest || gone || disposed) return
-    if ((await sha256(latest)) === (await expected)) return
-    if (!dirty()) return reload(latest)
-    showBanner(() => void reload(latest))
+    if (comparing) return
+    comparing = true
+    try {
+      const latest = await input.readCurrent().catch(() => undefined)
+      if (!latest || gone || disposed) return
+      const hash = await sha256(latest)
+      if (hash === (await expected) || hash === announced) return
+      if (!dirty()) return reload(latest)
+      announced = hash
+      showBanner(() => void reload(latest))
+    } finally {
+      comparing = false
+    }
   }
 
   // 새 내용으로 편집기를 처음부터 다시 연다. PhotoCraft 는 문서를 바꿔 끼우는 API 가 없어 페이지를 다시 읽는다.
@@ -612,6 +627,11 @@ function createSession(
         showCover(value)
       } catch {}
       if (!value) void remoteChanged()
+    },
+    /** 잠금 변화를 보지 못해도(짧은 편집, 끊긴 사이 끝난 편집) 원본이 바뀌었는지 내용으로 확인한다. */
+    checkRemote() {
+      if (gone || disposed || locked) return
+      void remoteChanged()
     },
     notify: (text: string, variant: "default" | "success" | "error", sticky: boolean) => {
       try {
