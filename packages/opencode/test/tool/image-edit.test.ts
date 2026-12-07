@@ -154,6 +154,58 @@ describe("tool.image_edit", () => {
     })
   })
 
+  // 모델이 숫자를 글자로 보내면 serve 는 오류 없이 무시해 64×64 그대로 "성공"했다.
+  withCli('turns number-like text into numbers, so a resize sent as "128" still resizes', async () => {
+    await using tmp = await tmpdir({ git: true })
+    const file = path.join(tmp.path, "a.png")
+    fs.writeFileSync(
+      file,
+      png(2, 1, [
+        [0, 0, 0],
+        [255, 255, 255],
+      ]),
+    )
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const tool = await ImageEditTool.init()
+        const result = await tool.execute(
+          {
+            path: "a.png",
+            steps: [{ command: "image.imageSize", params: { width: "4", height: "2px", resample: "nearest" } }],
+          },
+          ctx,
+        )
+        expect(result.metadata.failed).toBeUndefined()
+        expect(result.metadata).toMatchObject({ width: 4, height: 2 })
+        expect(pixelsOf(fs.readFileSync(file))).toHaveLength(8)
+      },
+    })
+  })
+
+  withCli("saves nothing when a number is not a number, and says which value", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const file = path.join(tmp.path, "a.png")
+    const original = png(1, 1, [[10, 20, 30]])
+    fs.writeFileSync(file, original)
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const tool = await ImageEditTool.init()
+        const result = await tool.execute(
+          { path: "a.png", steps: [{ command: "image.imageSize", params: { width: "double", height: 2 } }] },
+          ctx,
+        )
+        expect(result.metadata.failed).toMatchObject({ index: 0, command: "image.imageSize" })
+        expect(result.output).toContain('width: "double"')
+        expect(fs.readFileSync(file).equals(original)).toBe(true)
+        expect(PhotoCraft.Lock.list()).toEqual([])
+      },
+    })
+  })
+
   withCli("refuses while another edit holds the image", async () => {
     await using tmp = await tmpdir({ git: true })
     fs.writeFileSync(path.join(tmp.path, "a.png"), png(1, 1, [[0, 0, 0]]))
@@ -201,6 +253,38 @@ describe("tool.image_commands", () => {
         expect(result.output).toContain("filter.blur.gaussianBlur")
       },
     })
+  })
+})
+
+describe("PhotoCraft.Params", () => {
+  test("reads which keys take numbers or true/false from the engine's params text", () => {
+    expect(
+      PhotoCraft.Params.kinds(
+        '{"width":px,"height":1..300000=1080 (pixel counts are rounded),"angle":deg,"amount":-100..100=0,' +
+          '"mode":"rgb|gray"="rgb","merged":bool=false,"name":str,"state":index?,"color":"#rrggbb"}',
+      ),
+    ).toEqual({
+      width: "number",
+      height: "number",
+      angle: "number",
+      amount: "number",
+      merged: "boolean",
+      state: "number",
+    })
+    expect(PhotoCraft.Params.kinds(undefined)).toEqual({})
+  })
+
+  test("converts text in number and true/false slots and leaves everything else alone", () => {
+    const kinds = { width: "number", height: "number", angle: "number", merged: "boolean" } as const
+    expect(
+      PhotoCraft.Params.coerce({ width: "128", height: " 64px ", angle: "-12.5", merged: "true", name: "128" }, kinds),
+    ).toEqual({ params: { width: 128, height: 64, angle: -12.5, merged: true, name: "128" }, invalid: [] })
+    expect(PhotoCraft.Params.coerce({ width: 128, merged: false }, kinds).params).toEqual({ width: 128, merged: false })
+    expect(PhotoCraft.Params.coerce({ width: "big", merged: "yes" }, kinds).invalid).toEqual([
+      'width: "big" (숫자여야 합니다)',
+      'merged: "yes" (true/false 여야 합니다)',
+    ])
+    expect(PhotoCraft.Params.coerce(undefined, kinds)).toEqual({ params: undefined, invalid: [] })
   })
 })
 

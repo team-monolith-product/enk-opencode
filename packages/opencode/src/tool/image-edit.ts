@@ -48,6 +48,25 @@ const Step = z.object({
     .describe("명령 파라미터. image_commands 의 params 설명을 따른다"),
 })
 
+type Session = ReturnType<typeof PhotoCraft.open>
+
+/**
+ * 명령마다 engine.commands 의 params 설명을 읽어 숫자·참거짓 자리의 글자를 바꾼다. serve 는 형식이 틀린 값을
+ * 오류 없이 무시하므로, 그대로 보내면 아무것도 안 바뀐 채 "성공"으로 저장된다. 설명을 못 찾은 명령은 그대로 둔다.
+ */
+async function normalize(pc: Session, steps: PhotoCraft.Step[]) {
+  const specs = new Map<string, Record<string, PhotoCraft.Params.Kind>>()
+  for (const command of new Set(steps.map((s) => s.command))) {
+    const reply = await pc.call("engine.commands", { filter: command })
+    const list = reply.ok && Array.isArray(reply.result) ? (reply.result as Array<{ id: string; params?: string }>) : []
+    specs.set(command, PhotoCraft.Params.kinds(list.find((c) => c.id === command)?.params))
+  }
+  return steps.map((step) => {
+    const { params, invalid } = PhotoCraft.Params.coerce(step.params, specs.get(step.command) ?? {})
+    return { step: params === undefined ? step : { ...step, params }, invalid }
+  })
+}
+
 export const ImageEditTool = Tool.define("image_edit", {
   description: DESCRIPTION,
   parameters: z.object({
@@ -85,9 +104,26 @@ export const ImageEditTool = Tool.define("image_edit", {
       let completed = 0
       let info: { width?: number; height?: number; layers?: unknown[] } | undefined
       try {
+        const steps = await normalize(pc, params.steps)
+        const bad = steps.findIndex((s) => s.invalid.length > 0)
+        if (bad >= 0) {
+          const failed = {
+            index: bad,
+            command: params.steps[bad]!.command,
+            error: `파라미터 형식이 틀렸습니다 — ${steps[bad]!.invalid.join(", ")}`,
+          }
+          return {
+            title: relative,
+            metadata: { ...base, completed: 0, failed } as ImageEditMetadata,
+            output: [
+              `${bad + 1}번째 명령 ${failed.command} 의 ${failed.error}. 아무것도 저장하지 않았습니다. 원본은 그대로입니다.`,
+              "숫자는 JSON 숫자(예: 128)로, 참거짓은 true/false 로 보내고, 처음부터 전체 명령 목록을 다시 보내세요.",
+            ].join("\n"),
+          }
+        }
         const opened = await pc.call("doc.open", { path: target.real })
         if (!opened.ok) throw new Error(`이미지를 열지 못했습니다: ${PhotoCraft.message(opened.error)}`)
-        const batch = await pc.call("batch", { steps: params.steps, stopOnError: true })
+        const batch = await pc.call("batch", { steps: steps.map((s) => s.step), stopOnError: true })
         if (!batch.ok) throw new Error(`명령을 실행하지 못했습니다: ${PhotoCraft.message(batch.error)}`)
         const result = batch.result as { completed: number; results: Array<{ ok: boolean; error?: unknown }> }
         completed = result.completed
