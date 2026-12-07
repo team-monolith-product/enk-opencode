@@ -132,18 +132,25 @@ export function openPhotocraftWindow(input: {
   const session = createSession(win, input)
   const onParentGone = () => session.parentGone()
   window.addEventListener("pagehide", onParentGone)
-  const unwatch = input.watchLock((locked) => session.setLocked(locked))
-  // 잠금이 풀렸다는 알림은 놓칠 수 있다(연결이 끊긴 사이, 같은 저장소를 다른 폴더로 연 인스턴스가 잠근 경우
-  // 그 알림은 이 창의 폴더로 오지 않는다). 잠겨 있는 동안은 서버 목록을 몇 초마다 다시 보고, 없으면 푼다.
+  // 알림을 받을 때마다 늘린다. 그 사이에 온 알림이 있으면 먼저 보낸 목록 조회 결과는 낡은 것이라 버린다.
+  let seen = 0
+  const unwatch = input.watchLock((locked) => {
+    seen++
+    session.setLocked(locked)
+  })
+  // 잠금 알림은 놓칠 수 있다(연결이 끊긴 사이, 또는 같은 저장소를 다른 폴더로 연 인스턴스가 잠그고 풀면
+  // 그 알림은 이 창의 폴더로 오지 않는다). 그래서 잠겼든 아니든 서버 목록을 몇 초마다 다시 보고 맞춘다.
+  let ready = false
   let tick = 0
   let checking = false
   const reconcile = () => {
-    if (!session.locked || checking || ++tick % 3) return
+    if (!ready || checking || ++tick % 3) return
     checking = true
+    const before = seen
     void input
       .isLocked()
       .then((locked) => {
-        if (!locked) session.setLocked(false)
+        if (seen === before) session.setLocked(locked)
       })
       .catch(() => {})
       .finally(() => (checking = false))
@@ -160,7 +167,12 @@ export function openPhotocraftWindow(input: {
 
   void session
     .start()
-    .then(async () => session.setLocked(await input.isLocked().catch(() => false)))
+    .then(async () => {
+      const before = seen
+      const locked = await input.isLocked().catch(() => false)
+      if (seen === before) session.setLocked(locked)
+      ready = true
+    })
     .catch(() => {
       // Electron 의 file: 처럼 창 문서에 접근할 수 없으면 창 안에 알릴 수도 없다.
       session.notify(input.t("file.imageEditor.failed"), "error", true)

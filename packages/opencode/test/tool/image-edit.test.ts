@@ -206,6 +206,32 @@ describe("tool.image_edit", () => {
     })
   })
 
+  withCli("does not start PhotoCraft or save when the session was cancelled before the edit began", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const file = path.join(tmp.path, "a.png")
+    const original = png(1, 1, [[10, 20, 30]])
+    fs.writeFileSync(file, original)
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const controller = new AbortController()
+        const tool = await ImageEditTool.init()
+        const cancelled = {
+          ...ctx,
+          abort: controller.signal,
+          // 권한 확인을 기다리는 사이 사용자가 취소한 경우.
+          ask: async () => controller.abort(),
+        }
+        await expect(
+          tool.execute({ path: "a.png", steps: [{ command: "image.adjustments.invert" }] }, cancelled),
+        ).rejects.toThrow()
+        expect(fs.readFileSync(file).equals(original)).toBe(true)
+        expect(PhotoCraft.Lock.list()).toEqual([])
+      },
+    })
+  })
+
   withCli("refuses while another edit holds the image", async () => {
     await using tmp = await tmpdir({ git: true })
     fs.writeFileSync(path.join(tmp.path, "a.png"), png(1, 1, [[0, 0, 0]]))

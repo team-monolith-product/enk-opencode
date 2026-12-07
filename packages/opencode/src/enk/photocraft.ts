@@ -37,6 +37,8 @@ export namespace PhotoCraft {
   export function open(signal?: AbortSignal) {
     const bin = binary()
     if (!bin) throw new Error("photocraft-cli is not installed")
+    // 권한 확인·잠금을 기다리는 사이 취소됐으면 띄우지 않는다. abort 리스너는 이미 지난 취소를 다시 알려 주지 않는다.
+    signal?.throwIfAborted()
     const root = Instance.directory
     const proc = Bun.spawn([bin, "serve", "--automation-read-root", root, "--automation-write-root", root], {
       stdin: "pipe",
