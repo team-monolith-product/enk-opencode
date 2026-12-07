@@ -4833,12 +4833,13 @@ export class File extends HeyApiClient {
   /**
    * List AI-locked images
    *
-   * Images the AI is editing with PhotoCraft right now. Their editor windows are view-only until the edit ends.
+   * Images the AI is editing with PhotoCraft right now. Their editor windows are view-only until the edit ends. With `path`, only the lock on that file, matched by the real file so another name for it (a symlink) finds it too.
    */
   public lock<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
       workspace?: string
+      path?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4849,6 +4850,7 @@ export class File extends HeyApiClient {
           args: [
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
+            { in: "query", key: "path" },
           ],
         },
       ],

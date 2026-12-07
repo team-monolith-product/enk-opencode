@@ -221,7 +221,7 @@ export const FileRoutes = lazy(() =>
       describeRoute({
         summary: "List AI-locked images",
         description:
-          "Images the AI is editing with PhotoCraft right now. Their editor windows are view-only until the edit ends.",
+          "Images the AI is editing with PhotoCraft right now. Their editor windows are view-only until the edit ends. With `path`, only the lock on that file, matched by the real file so another name for it (a symlink) finds it too.",
         operationId: "file.lock",
         responses: {
           200: {
@@ -234,7 +234,13 @@ export const FileRoutes = lazy(() =>
           },
         },
       }),
-      async (c) => c.json(PhotoCraft.Lock.list()),
+      validator("query", z.object({ path: z.string().optional() })),
+      async (c) => {
+        const requested = c.req.valid("query").path
+        if (requested === undefined) return c.json(PhotoCraft.Lock.list())
+        const target = await Writable.file(requested)
+        return c.json(target ? PhotoCraft.Lock.list(target.real) : [])
+      },
     )
     .put(
       "/file/content",

@@ -6051,6 +6051,7 @@ export type FileLockData = {
   query?: {
     directory?: string
     workspace?: string
+    path?: string
   }
   url: "/file/lock"
 }

@@ -163,10 +163,14 @@ export namespace PhotoCraft {
     // 다른 폴더(루트·하위 폴더)로 연 다른 인스턴스에서 열어도 같은 잠금이어야 하므로 프로세스 전체가 하나를 쓴다.
     const held = new Map<string, { full: string; sessionID: string; since: number }>()
 
-    /** 이 인스턴스에서 보이는 잠금. 경로는 이 인스턴스 폴더 기준이다. */
-    export function list() {
-      return [...held.values()].flatMap((lock) => {
-        if (!Filesystem.contains(Instance.directory, lock.full)) return []
+    /**
+     * 이 인스턴스에서 보이는 잠금. 경로는 이 인스턴스 폴더 기준이다. real 을 주면 그 실제 파일의 잠금만 준다
+     * (편집 창은 링크 이름으로 열었을 수 있어, 이름이 아니라 실제 파일로 맞춰 봐야 한다).
+     */
+    export function list(real?: string) {
+      return [...held.entries()].flatMap(([key, lock]) => {
+        if (real !== undefined && key !== real) return []
+        if (real === undefined && !Filesystem.contains(Instance.directory, lock.full)) return []
         const file = path.relative(Instance.directory, lock.full).split(path.sep).join("/")
         return [{ path: file, sessionID: lock.sessionID, since: lock.since }]
       })

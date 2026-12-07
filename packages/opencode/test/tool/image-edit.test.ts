@@ -417,7 +417,16 @@ describe("PhotoCraft.Lock", () => {
         })
         expect(put.status).toBe(409)
         expect(fs.readFileSync(file, "utf8")).toBe("old")
+
+        // 편집 창은 a.png 로 열었고 AI 는 link.png 로 잠갔다. 경로를 주고 물으면 실제 파일로 맞춰 찾는다.
+        const locks = async (query: string) => (await FileRoutes().request(`/file/lock${query}`)).json()
+        expect(await locks("?path=a.png")).toMatchObject([{ path: "link.png", sessionID: "ses_a" }])
+        expect(await locks("?path=link.png")).toHaveLength(1)
+        fs.writeFileSync(path.join(tmp.path, "b.png"), "other")
+        expect(await locks("?path=b.png")).toEqual([])
+        expect(await locks("?path=missing.png")).toEqual([])
         await release!()
+        expect(await locks("?path=a.png")).toEqual([])
       },
     })
   })

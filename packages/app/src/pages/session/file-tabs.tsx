@@ -475,6 +475,7 @@ export function FileTabContent(props: { tab: string }) {
               // 잠금 알림·조회가 끊기지 않게, 앱 전체에 걸린 이벤트 흐름과 이 시점의 클라이언트를 쓴다.
               const directory = sdk.directory
               const client = sdk.client
+              const lockedNow = () => client.file.lock({ path: target }).then((x) => (x.data ?? []).length > 0)
               const opened = openPhotocraftWindow({
                 // 같은 상대 경로라도 서버·프로젝트가 다르면 다른 파일이다.
                 key: `${sdk.url}\n${sdk.directory}\n${target}`,
@@ -484,12 +485,16 @@ export function FileTabContent(props: { tab: string }) {
                 readCurrent: () =>
                   client.file.read({ path: target }).then((x) => toImageFile(target, x.data ?? undefined)),
                 // AI 가 이 이미지를 편집하는 동안(image_edit) 편집 창은 보기만 된다.
+                // 알림의 경로는 AI 가 부른 이름이라 링크로 열었으면 이 창의 이름과 다를 수 있다. 그래서 잠금
+                // 알림이 오면 이름을 견주지 않고, 서버가 실제 파일로 맞춰 보는 조회로 이 파일이 잠겼는지 다시 본다.
                 watchLock: (listener) =>
                   globalSDK.event.on(directory, (event) => {
-                    if (event.type === "image.edit.lock" && event.properties.path === target)
-                      listener(event.properties.locked)
+                    if (event.type !== "image.edit.lock") return
+                    void lockedNow()
+                      .then(listener)
+                      .catch(() => {})
                   }),
-                isLocked: () => client.file.lock().then((x) => (x.data ?? []).some((lock) => lock.path === target)),
+                isLocked: () => lockedNow(),
                 t: (key, params) => language.t(key as Parameters<typeof language.t>[0], params),
               })
               if (!opened) showToast({ variant: "error", title: language.t("file.imageEditor.popupBlocked") })
