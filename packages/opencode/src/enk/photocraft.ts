@@ -90,42 +90,109 @@ export namespace PhotoCraft {
   }
 
   /**
-   * 명령 파라미터의 형식 맞추기. serve 는 숫자 자리에 "128" 같은 글자가 오면 오류 없이 무시한다
-   * (image.imageSize 에 {"width":"128"} 을 주면 64×64 그대로 성공). 모델은 종종 숫자를 글자로 보내므로,
-   * engine.commands 의 params 설명에서 숫자·참거짓 자리를 읽어 실행 전에 바꾼다.
+   * 명령 파라미터 맞추기·거르기. serve 는 형식이 틀린 값을 대개 오류 없이 무시하고 성공이라고 답한다.
+   * 858개 명령을 돌려 본 결과(2026-12): 숫자 자리의 "128"(image.imageSize 가 64×64 그대로), 없는 키
+   * (실행되는 416개 중 385개가 무시), 목록 밖 선택지(136개 중 35개가 기본값으로) 모두 그랬다.
+   * 그래서 engine.commands 의 params 설명을 읽어 실행 전에 글자를 숫자로 바꾸고, 없는 키·틀린 선택지는 막는다.
    */
   export namespace Params {
-    export type Kind = "number" | "boolean"
+    export type Kind = "number" | "boolean" | "id" | "array" | { oneOf: string[] }
+    /** keys 가 없으면 키 목록을 다 알 수 없는 명령이라 없는 키를 막지 않는다. */
+    export type Schema = { keys?: Set<string>; kinds: Record<string, Kind> }
 
     // 설명 예: {"width":px,"height":1..300000=1080,"angle":deg,"mode":"rgb|gray"="rgb","flip":bool=false}
     const NUMBER = /^(-?\d|px\b|ppi\b|%|deg\b|pt\b|n\b|[ui](8|16|32|64)\b|f(32|64)\b|index\b)/
     const BOOLEAN = /^bool\b/
+    // 레이어 등 번호. "id|name", "id? or …" 처럼 이름도 받는 자리는 넣지 않는다.
+    const ID = /^id\??(?=$|[\s=,)}\]])(?!\s*(\||or\b))/
+    // "a|b|c" 처럼 따옴표 하나로 끝나는 선택지. 뒤에 |… 로 다른 형식이 이어지거나 … 로 열려 있으면 넣지 않는다.
+    const ONE_OF = /^"([\w-]+(?:\|[\w-]+)+)"(?!\s*\|)/
 
-    /** params 설명에서 최상위 키마다 숫자·참거짓 자리인지 읽는다. 다른 형식의 키는 넣지 않는다. */
-    export function kinds(spec: string | undefined) {
-      const result: Record<string, Kind> = {}
-      if (!spec) return result
+    // "[x,y]" 처럼 배열만 받는 자리. "[tl,tr,br,bl]|r", "[x,y]|null" 처럼 다른 형식도 받으면 넣지 않는다.
+    const listOnly = (token: string) => {
+      if (!token.startsWith("[")) return false
+      let depth = 0
+      for (let i = 0; i < token.length; i++) {
+        if (token[i] === "[") depth++
+        if (token[i] === "]" && --depth === 0) return !/^\??\s*(\||or\b)/.test(token.slice(i + 1))
+      }
+      return false
+    }
+
+    /** params 설명에서 최상위 키 목록과, 키마다 맞출 수 있는 형식을 읽는다. */
+    export function schema(spec: string | undefined): Schema {
+      const kinds: Record<string, Kind> = {}
+      if (!spec) return { kinds }
       const keys = [...spec.matchAll(/"(\w+)":/g)]
       keys.forEach((match, i) => {
+        const name = match[1]!
+        if (name in kinds) return
         const start = match.index! + match[0].length
         const end = keys[i + 1]?.index ?? spec.length
         const token = spec.slice(start, end).trim()
-        if (NUMBER.test(token)) result[match[1]!] ??= "number"
-        else if (BOOLEAN.test(token)) result[match[1]!] ??= "boolean"
+        const choices = ONE_OF.exec(token)
+        if (NUMBER.test(token)) kinds[name] = "number"
+        else if (BOOLEAN.test(token)) kinds[name] = "boolean"
+        else if (ID.test(token)) kinds[name] = "id"
+        else if (listOnly(token)) kinds[name] = "array"
+        else if (choices) kinds[name] = { oneOf: choices[1]!.split("|") }
       })
-      return result
+      // 따옴표 밖에 … 가 있으면("…character keys", "{…BrushSettings}"), 또는 키 자리에 "section.key" 같은
+      // 자리표시가 있으면 설명에 없는 키도 받는 명령이다.
+      const open =
+        spec.replace(/"[^"]*"/g, "").includes("…") ||
+        [...spec.matchAll(/"([^"]+)":/g)].some((m) => !/^\w+$/.test(m[1]!))
+      if (open) return { kinds }
+      // 키를 콜론 없이 글로만 적은 경우가 있어("x","y","width","height"?) 따옴표 친 낱말은 모두 받아 준다.
+      // 틀린 이름(brightnes 등)은 설명 어디에도 따옴표로 나오지 않으니 그래도 걸러진다.
+      return { keys: new Set([...spec.matchAll(/"(\w+)"/g)].map((m) => m[1]!)), kinds }
     }
 
     const NUMERIC = /^(-?(?:\d+\.?\d*|\.\d+))\s*(?:px|ppi|%|deg|pt)?$/i
 
-    /** 숫자·참거짓 자리에 온 글자를 바꾼다. 바꿀 수 없는 값은 invalid 에 "키: 값" 으로 남긴다. */
-    export function coerce(params: Record<string, unknown> | undefined, kinds: Record<string, Kind>) {
+    // 좌표 목록 같은 배열 안의 "5" 도 숫자로. 숫자로 읽히지 않는 글자(색 "#ff0000" 등)는 그대로 둔다.
+    const deep = (value: unknown): unknown => {
+      const plain = unwrap(value)
+      if (Array.isArray(plain)) return plain.map(deep)
+      if (typeof plain !== "string") return plain
+      const match = NUMERIC.exec(plain.trim())
+      return match ? Number(match[1]) : plain
+    }
+
+    // 어떤 모델(MiniMax)은 배열을 {"item": [...]} 처럼 싸서 보낸다. 키가 item 하나뿐인 객체는 벗긴다.
+    const unwrap = (value: unknown): unknown => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return value
+      const keys = Object.keys(value)
+      if (keys.length !== 1 || keys[0] !== "item") return value
+      return unwrap((value as { item: unknown }).item)
+    }
+
+    /**
+     * 실행 전에 params 를 맞춘다. 글자로 온 숫자·참거짓·번호를 바꾸고, 선택지는 대소문자를 맞춘다.
+     * 바꿀 수 없는 값·설명에 없는 키·목록 밖 선택지는 invalid 에 사람이 읽을 문구로 남긴다.
+     */
+    export function coerce(params: Record<string, unknown> | undefined, schema: Schema) {
       const invalid: string[] = []
       if (!params) return { params, invalid }
       const next: Record<string, unknown> = { ...params }
       for (const [key, value] of Object.entries(params)) {
-        const kind = kinds[key]
-        if (!kind || typeof value !== "string") continue
+        if (schema.keys && !schema.keys.has(key)) {
+          const known = [...schema.keys]
+          invalid.push(
+            `${key}: 이 명령에 없는 이름입니다 (${known.length ? `쓸 수 있는 이름: ${known.join(", ")}` : "params 를 받지 않습니다"})`,
+          )
+          continue
+        }
+        const kind = schema.kinds[key]
+        if (!kind) continue
+        if (kind === "array") {
+          const list = deep(value)
+          // serve 는 배열이 아니면 "missing" 이라고만 해 모델이 무엇이 틀렸는지 모른다.
+          if (Array.isArray(list)) next[key] = list
+          else invalid.push(`${key}: ${JSON.stringify(value).slice(0, 80)} (JSON 배열이어야 합니다)`)
+          continue
+        }
+        if (typeof value !== "string") continue
         const text = value.trim()
         if (kind === "number") {
           const match = NUMERIC.exec(text)
@@ -133,8 +200,18 @@ export namespace PhotoCraft {
           else invalid.push(`${key}: ${JSON.stringify(value)} (숫자여야 합니다)`)
           continue
         }
-        if (text === "true" || text === "false") next[key] = text === "true"
-        else invalid.push(`${key}: ${JSON.stringify(value)} (true/false 여야 합니다)`)
+        if (kind === "id") {
+          if (/^\d+$/.test(text)) next[key] = Number(text)
+          continue
+        }
+        if (kind === "boolean") {
+          if (text === "true" || text === "false") next[key] = text === "true"
+          else invalid.push(`${key}: ${JSON.stringify(value)} (true/false 여야 합니다)`)
+          continue
+        }
+        const choice = kind.oneOf.find((item) => item.toLowerCase() === text.toLowerCase())
+        if (choice) next[key] = choice
+        else invalid.push(`${key}: ${JSON.stringify(value)} (다음 중 하나여야 합니다: ${kind.oneOf.join(", ")})`)
       }
       return { params: next, invalid }
     }

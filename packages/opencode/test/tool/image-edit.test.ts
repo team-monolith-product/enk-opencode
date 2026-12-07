@@ -283,34 +283,102 @@ describe("tool.image_commands", () => {
 })
 
 describe("PhotoCraft.Params", () => {
-  test("reads which keys take numbers or true/false from the engine's params text", () => {
-    expect(
-      PhotoCraft.Params.kinds(
-        '{"width":px,"height":1..300000=1080 (pixel counts are rounded),"angle":deg,"amount":-100..100=0,' +
-          '"mode":"rgb|gray"="rgb","merged":bool=false,"name":str,"state":index?,"color":"#rrggbb"}',
-      ),
-    ).toEqual({
+  const spec =
+    '{"width":px,"height":1..300000=1080 (pixel counts are rounded),"angle":deg,"amount":-100..100=0,' +
+    '"mode":"rgb|gray"="rgb","merged":bool=false,"name":str,"state":index?,"color":"#rrggbb",' +
+    '"layer":id,"target":id|name,"from":[x,y],"fill":"#rrggbb"|[r,g,b],"blend":"normal|multiply|…"="normal",' +
+    '"radii":[tl,tr,br,bl]|r,"points":[[x,y,pressure?]]}'
+
+  test("reads the keys and the shape each one takes from the engine's params text", () => {
+    const schema = PhotoCraft.Params.schema(spec)
+    expect(schema.kinds).toEqual({
       width: "number",
       height: "number",
       angle: "number",
       amount: "number",
+      mode: { oneOf: ["rgb", "gray"] },
       merged: "boolean",
       state: "number",
+      layer: "id",
+      from: "array",
+      points: "array",
     })
-    expect(PhotoCraft.Params.kinds(undefined)).toEqual({})
+    expect([...schema.keys!]).toContain("blend")
+    expect(PhotoCraft.Params.schema(undefined)).toEqual({ kinds: {} })
+    // 설명에 없는 키도 받는 명령은 키를 막지 않는다.
+    expect(PhotoCraft.Params.schema('{"x":px,"size":pt=12, …character keys: "font"}').keys).toBeUndefined()
+    expect(PhotoCraft.Params.schema("{} (reloads the saved file)").keys).toEqual(new Set())
   })
 
-  test("converts text in number and true/false slots and leaves everything else alone", () => {
-    const kinds = { width: "number", height: "number", angle: "number", merged: "boolean" } as const
+  test("turns text into numbers, true/false, ids and choices, and leaves other text alone", () => {
+    const schema = PhotoCraft.Params.schema(spec)
     expect(
-      PhotoCraft.Params.coerce({ width: "128", height: " 64px ", angle: "-12.5", merged: "true", name: "128" }, kinds),
-    ).toEqual({ params: { width: 128, height: 64, angle: -12.5, merged: true, name: "128" }, invalid: [] })
-    expect(PhotoCraft.Params.coerce({ width: 128, merged: false }, kinds).params).toEqual({ width: 128, merged: false })
-    expect(PhotoCraft.Params.coerce({ width: "big", merged: "yes" }, kinds).invalid).toEqual([
+      PhotoCraft.Params.coerce(
+        {
+          width: "128",
+          height: " 64px ",
+          angle: "-12.5",
+          merged: "true",
+          name: "128",
+          layer: "3",
+          target: "7",
+          mode: "GRAY",
+          from: ["5", 6.5, "#ff0000"],
+          color: "#00ff00",
+        },
+        schema,
+      ),
+    ).toEqual({
+      params: {
+        width: 128,
+        height: 64,
+        angle: -12.5,
+        merged: true,
+        name: "128",
+        layer: 3,
+        target: "7",
+        mode: "gray",
+        from: [5, 6.5, "#ff0000"],
+        color: "#00ff00",
+      },
+      invalid: [],
+    })
+    expect(PhotoCraft.Params.coerce({ width: 128, merged: false }, schema).params).toEqual({
+      width: 128,
+      merged: false,
+    })
+    // MiniMax 는 배열을 {"item": [...]} 로 싸서 보낸다.
+    expect(
+      PhotoCraft.Params.coerce({ points: { item: [{ item: ["8", "8"] }, { item: ["120", "120"] }] } }, schema).params,
+    ).toEqual({
+      points: [
+        [8, 8],
+        [120, 120],
+      ],
+    })
+    expect(PhotoCraft.Params.coerce(undefined, schema)).toEqual({ params: undefined, invalid: [] })
+  })
+
+  test("names what cannot be used: a value of the wrong shape, an unknown key, a choice not on the list", () => {
+    const schema = PhotoCraft.Params.schema(spec)
+    const { invalid } = PhotoCraft.Params.coerce({ width: "big", merged: "yes", mode: "cmyk", widht: 3 }, schema)
+    expect(invalid).toEqual([
       'width: "big" (숫자여야 합니다)',
       'merged: "yes" (true/false 여야 합니다)',
+      'mode: "cmyk" (다음 중 하나여야 합니다: rgb, gray)',
+      expect.stringContaining("widht: 이 명령에 없는 이름입니다 (쓸 수 있는 이름: width, height,"),
     ])
-    expect(PhotoCraft.Params.coerce(undefined, kinds)).toEqual({ params: undefined, invalid: [] })
+    expect(PhotoCraft.Params.coerce({ any: 1 }, PhotoCraft.Params.schema("{}")).invalid).toEqual([
+      "any: 이 명령에 없는 이름입니다 (params 를 받지 않습니다)",
+    ])
+    // 배열 자리에 배열이 아닌 값이 오면 serve 는 "missing" 이라고만 하므로 여기서 분명히 알린다.
+    expect(PhotoCraft.Params.coerce({ points: "8,8" }, schema).invalid).toEqual([
+      'points: "8,8" (JSON 배열이어야 합니다)',
+    ])
+    // 다른 형식도 받는 자리는 건드리지 않는다.
+    expect(PhotoCraft.Params.coerce({ radii: 4 }, schema)).toEqual({ params: { radii: 4 }, invalid: [] })
+    // 열린 선택지(…)는 목록 밖 값도 그대로 보낸다.
+    expect(PhotoCraft.Params.coerce({ blend: "screen" }, schema)).toEqual({ params: { blend: "screen" }, invalid: [] })
   })
 })
 
