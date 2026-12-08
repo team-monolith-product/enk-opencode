@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import path from "node:path"
+import fs from "node:fs/promises"
+import os from "node:os"
 import { Hono } from "hono"
 import { HubAuth } from "../../src/server/hub-auth"
 import { Viewer } from "../../src/server/viewer"
@@ -17,6 +19,7 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { ticket?: string; user_id?: string }
       if (new URL(req.url).pathname.endsWith("/check")) {
+        if (body.user_id === "flaky") return Response.json({ errors: [] }, { status: 500 })
         if (!operators.has(body.user_id ?? "")) return Response.json({ errors: [] }, { status: 403 })
         return Response.json({ operator: true })
       }
@@ -207,6 +210,47 @@ describe("Viewer.auth", () => {
       headers: { cookie, "x-opencode-directory": encodeURIComponent(Viewer.roots()[0]) },
     })
     expect(((await own.json()) as { directory: string }).directory).toBe(encodeURIComponent(Viewer.roots()[0]))
+  })
+
+  test("심볼릭 링크로 작업 폴더 밖을 가리키는 파일은 관전 세션이 읽을 수 없다", async () => {
+    const root = Viewer.roots()[0]
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "viewer-outside-"))
+    await fs.writeFile(path.join(outside, "secret.txt"), "x")
+    const link = path.join(root, `.viewer-link-${Date.now()}`)
+    await fs.symlink(outside, link)
+    try {
+      expect(Viewer.inside(root, `${path.basename(link)}/secret.txt`)).toBe(false)
+      expect(Viewer.inside(root, "package.json")).toBe(true)
+      expect(Viewer.inside(root, "/etc/passwd")).toBe(false)
+      expect(Viewer.inside(root, undefined)).toBe(true)
+
+      const { cookie } = await enter()
+      const res = await app().request(`/file/content?path=${encodeURIComponent(path.basename(link) + "/secret.txt")}`, {
+        headers: { cookie },
+      })
+      expect(res.status).toBe(403)
+    } finally {
+      await fs.rm(link, { force: true })
+      await fs.rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  test("전역 이벤트는 팀 작업 폴더와 서버 전체 이벤트만 관전 세션에 보낸다", () => {
+    expect(Viewer.visible(Viewer.roots()[0])).toBe(true)
+    expect(Viewer.visible("global")).toBe(true)
+    expect(Viewer.visible(undefined)).toBe(true)
+    expect(Viewer.visible("/tmp/other-project")).toBe(false)
+  })
+
+  test("폴더 구분 없이 대화를 모아 주는 경로는 관전 세션에 막힌다", () => {
+    expect(Viewer.allowed("GET", "/experimental/session", false)).toBe(false)
+    expect(Viewer.allowed("GET", "/experimental/worktree", false)).toBe(false)
+    expect(Viewer.allowed("GET", "/global/sync-event", false)).toBe(false)
+    expect(Viewer.allowed("GET", "/global/event", false)).toBe(true)
+  })
+
+  test("운영자 재확인이 오류로 실패하면 관전을 막는다", async () => {
+    expect(await Viewer.authorized("flaky", Date.now() + 10 * Viewer.CHECK_INTERVAL_MS)).toBe(false)
   })
 
   test("관전 세션은 팀 작업 폴더 밖을 기준 폴더로 쓸 수 없다", async () => {

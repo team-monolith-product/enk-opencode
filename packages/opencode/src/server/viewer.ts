@@ -1,13 +1,20 @@
 import type { Context, MiddlewareHandler } from "hono"
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { resolve as resolvePath } from "node:path"
 import { deleteCookie, getCookie, setCookie } from "hono/cookie"
+import { eq } from "drizzle-orm"
 import z from "zod"
+import { SessionPromptDocTable } from "../doc/doc.sql"
+import type { DocID } from "../doc/schema"
 import { Rails } from "../enk/rails"
 import { ServeTargets } from "../enk/serve-targets"
 import { Flag } from "../flag/flag"
 import { Filesystem } from "../util/filesystem"
 import { lazy } from "../util/lazy"
 import { Log } from "../util/log"
+import type { SessionID } from "../session/schema"
+import { SessionTable } from "../session/session.sql"
+import { Database } from "../storage/db"
 import { HubActivity } from "./hub-activity"
 import { HubAuth } from "./hub-auth"
 
@@ -25,6 +32,7 @@ export namespace Viewer {
   export const WATCH_MS = 60 * 1000
   export const EXPIRED_EVENT = "server.viewer.expired"
   const TIMEOUT_MS = 10_000
+  const RETRY_MS = 15_000
 
   export const Info = z.object({ id: z.string(), name: z.string() })
   export type Info = z.infer<typeof Info>
@@ -49,6 +57,8 @@ export namespace Viewer {
     /^\/auth(\/|$)/i,
     /^\/tui(\/|$)/i,
     /^\/github\/repositories$/i,
+    /^\/experimental\/(session|worktree|resource)(\/|$)/i,
+    /^\/global\/sync-event$/i,
   ]
 
   export function tracked(): string[] {
@@ -93,6 +103,44 @@ export namespace Viewer {
     if (!directory) return true
     const dir = Filesystem.resolve(decode(directory))
     return roots().some((root) => Filesystem.contains(root, dir))
+  }
+
+  function ownerDirectory(path: string): string | undefined {
+    const session = path.match(/^\/session\/(ses_[^/]+)/i)?.[1]
+    if (session) {
+      return Database.use((db) =>
+        db
+          .select({ directory: SessionTable.directory })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, session as SessionID))
+          .get(),
+      )?.directory
+    }
+    const doc = path.match(/^\/doc\/(doc_[^/]+)/i)?.[1]
+    if (!doc) return
+    return Database.use((db) =>
+      db
+        .select({ directory: SessionTable.directory })
+        .from(SessionPromptDocTable)
+        .innerJoin(SessionTable, eq(SessionTable.id, SessionPromptDocTable.session_id))
+        .where(eq(SessionPromptDocTable.doc_id, doc as DocID))
+        .get(),
+    )?.directory
+  }
+
+  export function inside(directory: string, path: string | undefined): boolean {
+    if (!path) return true
+    const target = Filesystem.resolve(resolvePath(decode(directory), decode(path)))
+    return roots().some((root) => Filesystem.contains(root, target))
+  }
+
+  export function owned(path: string): boolean {
+    const directory = ownerDirectory(path)
+    return !directory || scoped(directory, undefined)
+  }
+
+  export function visible(directory: string | undefined): boolean {
+    return !directory || directory === "global" || scoped(directory, undefined)
   }
 
   function secret(): string | undefined {
@@ -176,8 +224,8 @@ export namespace Viewer {
     if (cached && now - cached.at < CHECK_INTERVAL_MS) return cached.ok
     if (cached?.pending) return cached.pending
     const pending = recheck(id).then((result) => {
-      const ok = result ?? cached?.ok ?? false
-      checks.set(id, { ok, at: Date.now() })
+      const ok = result ?? false
+      checks.set(id, { ok, at: result === undefined ? Date.now() - CHECK_INTERVAL_MS + RETRY_MS : Date.now() })
       return ok
     })
     checks.set(id, { ok: cached?.ok ?? false, at: cached?.at ?? 0, pending })
@@ -293,7 +341,14 @@ export namespace Viewer {
         return c.json({ ok: true })
       }
       const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
-      if (!allowed(c.req.method, relative(c.req.path), upgrade) || !scoped(directory, workspace)) {
+      const path = relative(c.req.path)
+      const base = c.req.header("x-opencode-directory") || c.req.query("directory") || roots()[0]
+      if (
+        !allowed(c.req.method, path, upgrade) ||
+        !scoped(directory, workspace) ||
+        !owned(path) ||
+        !inside(base, c.req.query("path"))
+      ) {
         return c.json({ error: "readonly viewer" }, 403)
       }
       return next()
