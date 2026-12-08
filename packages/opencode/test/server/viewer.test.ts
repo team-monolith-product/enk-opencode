@@ -3,6 +3,7 @@ import path from "node:path"
 import fs from "node:fs/promises"
 import os from "node:os"
 import { Hono } from "hono"
+import { compress } from "hono/compress"
 import { HubAuth } from "../../src/server/hub-auth"
 import { Viewer } from "../../src/server/viewer"
 
@@ -505,6 +506,22 @@ describe("Viewer.auth", () => {
       share: "disabled",
     })
     expect(await (await redacting.request("/config")).json()).toEqual(config)
+  })
+
+  test("압축된 응답도 풀어서 가리고 다시 보낸다", async () => {
+    const { cookie } = await enter()
+    const config = { provider: { openai: { options: { apiKey: "sk-1" }, name: "x".repeat(4096) } } }
+    const zipped = new Hono()
+      .use(Viewer.auth())
+      .use(compress())
+      .get("/config", (c) => c.json(config))
+    const res = await zipped.request("/config", { headers: { cookie, "accept-encoding": "gzip" } })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-encoding")).toBeNull()
+    const body = (await res.json()) as { provider: { openai: { options: Record<string, unknown> } } }
+    expect(body.provider.openai.options).toEqual({})
+    const plain = await zipped.request("/config", { headers: { "accept-encoding": "gzip" } })
+    expect(plain.headers.get("content-encoding")).toBe("gzip")
   })
 
   test("관전 세션의 에이전트·MCP 같은 설정 응답에서도 자격 증명을 지운다", async () => {

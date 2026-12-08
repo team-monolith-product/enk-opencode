@@ -431,6 +431,15 @@ export namespace Viewer {
     return c.req.query("readonly") !== "true" && c.req.query("user") !== undefined
   }
 
+  async function read(res: Response): Promise<unknown> {
+    const body = res.clone().body
+    if (!body) return
+    const encoding = res.headers.get("content-encoding")
+    const stream = encoding ? body.pipeThrough(new DecompressionStream(encoding as CompressionFormat)) : body
+    const text = await new Response(stream).text()
+    return text ? JSON.parse(text) : undefined
+  }
+
   export function auth(): MiddlewareHandler {
     return async (c, next) => {
       if (c.req.method === "OPTIONS") return next()
@@ -478,11 +487,15 @@ export namespace Viewer {
       const settings = SETTINGS.test(path)
       if (!settings && !/^\/(session|project)(\/|$)/i.test(path)) return
       if (!c.res.headers.get("content-type")?.includes("application/json")) return
-      const json = await c.res.clone().json()
+      const json = await read(c.res)
+      if (json === undefined) return
       const body = settings ? scrub(json) : sanitize(within(json))
       const headers = new Headers(c.res.headers)
       headers.delete("content-length")
-      c.res = new Response(JSON.stringify(body), { status: c.res.status, headers })
+      headers.delete("content-encoding")
+      const status = c.res.status
+      c.res = undefined
+      c.res = new Response(JSON.stringify(body), { status, headers })
     }
   }
 }
