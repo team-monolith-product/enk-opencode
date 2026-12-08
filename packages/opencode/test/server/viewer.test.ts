@@ -301,10 +301,17 @@ describe("Viewer.auth", () => {
   })
 
   test("전역 이벤트는 팀 작업 폴더와 서버 전체 이벤트만 관전 세션에 보낸다", () => {
-    expect(Viewer.visible(Viewer.roots()[0])).toBe(true)
-    expect(Viewer.visible("global")).toBe(true)
-    expect(Viewer.visible(undefined)).toBe(true)
-    expect(Viewer.visible("/tmp/other-project")).toBe(false)
+    const event = (directory: unknown, properties: Record<string, unknown> = {}) => ({
+      directory,
+      payload: { type: "x", properties },
+    })
+    expect(Viewer.visible(event(Viewer.roots()[0]))).toBe(true)
+    expect(Viewer.visible(event("global"))).toBe(true)
+    expect(Viewer.visible(event(undefined))).toBe(true)
+    expect(Viewer.visible(event("/tmp/other-project"))).toBe(false)
+    expect(Viewer.visible(event("wrk_123"))).toBe(false)
+    expect(Viewer.visible(event(undefined, { worktree: "/tmp/other-project" }))).toBe(false)
+    expect(Viewer.visible(event(undefined, { worktree: Viewer.roots()[0] }))).toBe(true)
   })
 
   test("세션 목록은 팀 작업 폴더의 세션만 관전 세션에 남긴다", () => {
