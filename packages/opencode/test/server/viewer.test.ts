@@ -64,6 +64,8 @@ describe("Viewer.auth", () => {
     expect(location.searchParams.get("viewer_ticket")).toBeNull()
     expect(location.searchParams.get("readonly")).toBe("true")
     expect(location.searchParams.get("user")).toBe("op||운영자")
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(res.headers.get("cache-control")).toBe("no-store")
     expect(seen.at(-1)).toEqual({ authorization: "token team-token", body: { ticket: "good" } })
   })
 
@@ -112,10 +114,11 @@ describe("Viewer.auth", () => {
     const { cookie } = await enter()
     const upgrade = (url: string) => app().request(url, { headers: { cookie, upgrade: "websocket" } })
 
-    expect((await upgrade("/doc/d1/connect")).status).toBe(200)
+    expect((await upgrade("/doc/d1/connect")).status).toBe(403)
     expect((await upgrade("/session/abc/prompt-doc/submit/connect")).status).toBe(200)
     expect((await upgrade("/session/abc/question/submit/connect")).status).toBe(200)
     expect((await upgrade("/session/abc/question/draft/connect")).status).toBe(200)
+    expect(Viewer.allowed("GET", "/doc/d1/connect", true)).toBe(true)
     expect((await upgrade("/pty/p1/connect")).status).toBe(403)
     expect((await upgrade("/session/abc/env-request/draft/connect")).status).toBe(403)
     expect((await upgrade("/mcp/github/connect")).status).toBe(403)
@@ -288,6 +291,16 @@ describe("Viewer.auth", () => {
     expect(Viewer.visible("global")).toBe(true)
     expect(Viewer.visible(undefined)).toBe(true)
     expect(Viewer.visible("/tmp/other-project")).toBe(false)
+  })
+
+  test("세션 목록은 팀 작업 폴더의 세션만 관전 세션에 남긴다", () => {
+    const list = [
+      { id: "a", directory: Viewer.roots()[0] },
+      { id: "b", directory: "/tmp/other-project" },
+      { id: "c" },
+    ]
+    expect((Viewer.within(list) as { id: string }[]).map((item) => item.id)).toEqual(["a", "c"])
+    expect(Viewer.within({ directory: "/tmp/other-project" })).toEqual({ directory: "/tmp/other-project" })
   })
 
   test("폴더 구분 없이 대화를 모아 주는 경로는 관전 세션에 막힌다", () => {

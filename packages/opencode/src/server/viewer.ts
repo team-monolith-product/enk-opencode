@@ -4,8 +4,8 @@ import { resolve as resolvePath } from "node:path"
 import { deleteCookie, getCookie, setCookie } from "hono/cookie"
 import { eq } from "drizzle-orm"
 import z from "zod"
-import { SessionPromptDocTable } from "../doc/doc.sql"
-import type { DocID } from "../doc/schema"
+import { DocSubmitTable, PromptCycleInputTable, PromptCycleTable, SessionPromptDocTable } from "../doc/doc.sql"
+import type { CycleID, DocID } from "../doc/schema"
 import { Rails } from "../enk/rails"
 import { ServeTargets } from "../enk/serve-targets"
 import { Flag } from "../flag/flag"
@@ -127,27 +127,52 @@ export namespace Viewer {
     return roots().some((root) => Filesystem.contains(root, dir))
   }
 
-  function ownerDirectory(path: string): string | undefined {
-    const session = path.match(/^\/session\/(ses_[^/]+)/i)?.[1]
-    if (session) {
-      return Database.use((db) =>
-        db
-          .select({ directory: SessionTable.directory })
-          .from(SessionTable)
-          .where(eq(SessionTable.id, session as SessionID))
-          .get(),
-      )?.directory
-    }
-    const doc = path.match(/^\/doc\/(doc_[^/]+)/i)?.[1]
-    if (!doc) return
+  function sessionDirectory(session: string): string | undefined {
     return Database.use((db) =>
       db
         .select({ directory: SessionTable.directory })
-        .from(SessionPromptDocTable)
-        .innerJoin(SessionTable, eq(SessionTable.id, SessionPromptDocTable.session_id))
-        .where(eq(SessionPromptDocTable.doc_id, doc as DocID))
+        .from(SessionTable)
+        .where(eq(SessionTable.id, session as SessionID))
         .get(),
     )?.directory
+  }
+
+  function docSession(doc: string): string | undefined {
+    return Database.use((db) => {
+      const current = db
+        .select({ session: SessionPromptDocTable.session_id })
+        .from(SessionPromptDocTable)
+        .where(eq(SessionPromptDocTable.doc_id, doc as DocID))
+        .get()
+      if (current) return current.session
+      const input = db
+        .select({ session: PromptCycleInputTable.session_id })
+        .from(PromptCycleInputTable)
+        .where(eq(PromptCycleInputTable.doc_id, doc as DocID))
+        .get()
+      if (input) return input.session
+      return db
+        .select({ session: DocSubmitTable.session_id })
+        .from(DocSubmitTable)
+        .where(eq(DocSubmitTable.doc_id, doc as DocID))
+        .get()?.session
+    })
+  }
+
+  function cycleSession(cycle: string): string | undefined {
+    return Database.use((db) =>
+      db
+        .select({ session: PromptCycleTable.session_id })
+        .from(PromptCycleTable)
+        .where(eq(PromptCycleTable.id, cycle as CycleID))
+        .get(),
+    )?.session
+  }
+
+  function sessionOwned(session: string | undefined): boolean {
+    if (!session) return false
+    const directory = sessionDirectory(session)
+    return !!directory && scoped(directory, undefined)
   }
 
   export function inside(directory: string, path: string | undefined): boolean {
@@ -191,9 +216,29 @@ export namespace Viewer {
     return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, sanitize(child)]))
   }
 
-  export function owned(path: string): boolean {
-    const directory = ownerDirectory(path)
+  export function owned(path: string, query: (name: string) => string | undefined = () => undefined): boolean {
+    if (/^\/doc\/cycle$/i.test(path)) {
+      const session = query("sessionID")
+      const doc = query("docID")
+      if (!session && !doc) return false
+      return (!session || sessionOwned(session)) && (!doc || sessionOwned(docSession(doc)))
+    }
+    const cycle = path.match(/^\/doc\/cycle\/([^/]+)/i)?.[1]
+    if (cycle) return sessionOwned(cycleSession(decode(cycle)))
+    const doc = path.match(/^\/doc\/([^/]+)/i)?.[1]
+    if (doc) return sessionOwned(docSession(decode(doc)))
+    const session = path.match(/^\/session\/(ses_[^/]+)/i)?.[1]
+    if (!session) return true
+    const directory = sessionDirectory(session)
     return !directory || scoped(directory, undefined)
+  }
+
+  export function within(value: unknown): unknown {
+    if (!Array.isArray(value)) return value
+    return value.filter((item) => {
+      const directory = (item as { directory?: unknown } | null)?.directory
+      return typeof directory !== "string" || scoped(directory, undefined)
+    })
   }
 
   export function visible(directory: string | undefined): boolean {
@@ -326,6 +371,8 @@ export namespace Viewer {
     url.searchParams.delete(QUERY)
     if (readonly) url.searchParams.set("readonly", "true")
     const path = "/" + relative(c.req.path).replace(/^\/+/, "")
+    c.header("Cache-Control", "no-store")
+    c.header("Referrer-Policy", "no-referrer")
     return c.redirect(`${prefix()}${path}${url.search}`)
   }
 
@@ -403,7 +450,7 @@ export namespace Viewer {
       if (
         !allowed(c.req.method, path, upgrade) ||
         !scoped(directory, workspace) ||
-        !owned(path) ||
+        !owned(path, (name) => c.req.query(name)) ||
         !inside(base, c.req.query("path")) ||
         secretRead(path, c.req.query("path"))
       ) {
@@ -412,7 +459,7 @@ export namespace Viewer {
       await next()
       if (!/^\/session(\/|$)/i.test(path)) return
       if (!c.res.headers.get("content-type")?.includes("application/json")) return
-      const body = sanitize(await c.res.clone().json())
+      const body = sanitize(within(await c.res.clone().json()))
       const headers = new Headers(c.res.headers)
       headers.delete("content-length")
       c.res = new Response(JSON.stringify(body), { status: c.res.status, headers })
