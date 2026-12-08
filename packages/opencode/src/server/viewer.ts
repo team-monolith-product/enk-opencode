@@ -26,6 +26,7 @@ export namespace Viewer {
   export const QUERY = "viewer_ticket"
   const COOKIE = "opencode-viewer-session"
   export const RENEW_PATH = "/viewer/renew"
+  export const LEAVE_PATH = "/viewer/leave"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
@@ -44,6 +45,7 @@ export namespace Viewer {
 
   const marked = new WeakMap<Request, Session>()
   const expiry = new Map<string, number>()
+  const revoked = new Map<string, number>()
   const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
 
   const SOCKETS = [
@@ -290,7 +292,7 @@ export namespace Viewer {
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return
     try {
       const parsed = Payload.safeParse(JSON.parse(Buffer.from(body, "base64url").toString()))
-      if (!parsed.success || parsed.data.exp <= now) return
+      if (!parsed.success || parsed.data.exp <= now || revoked.has(parsed.data.sid)) return
       return parsed.data
     } catch {
       return
@@ -354,6 +356,7 @@ export namespace Viewer {
 
   function prune(now: number) {
     for (const [sid, exp] of expiry) if (exp <= now) expiry.delete(sid)
+    for (const [sid, exp] of revoked) if (exp <= now) revoked.delete(sid)
     for (const [id, check] of checks) if (!check.pending && now - check.at > MAX_AGE_MS) checks.delete(id)
   }
 
@@ -367,7 +370,10 @@ export namespace Viewer {
     if (!session) return () => {}
     const timer = setInterval(() => {
       void (async () => {
-        const alive = Date.now() < (expiry.get(session.sid) ?? session.exp) && (await authorized(session.id))
+        const alive =
+          !revoked.has(session.sid) &&
+          Date.now() < (expiry.get(session.sid) ?? session.exp) &&
+          (await authorized(session.id))
         if (alive) return
         clearInterval(timer)
         log.info("viewer stream closed", { viewer: session.id })
@@ -440,9 +446,22 @@ export namespace Viewer {
     return text ? JSON.parse(text) : undefined
   }
 
+  function leave(c: Context): Response {
+    const session = open(getCookie(c, COOKIE))
+    if (session) {
+      prune(Date.now())
+      revoked.set(session.sid, session.iat + LIFETIME_MS)
+      expiry.delete(session.sid)
+    }
+    deleteCookie(c, COOKIE, { path: prefix() || "/" })
+    c.header("Cache-Control", "no-store")
+    return c.body(null, 204)
+  }
+
   export function auth(): MiddlewareHandler {
     return async (c, next) => {
       if (c.req.method === "OPTIONS") return next()
+      if (c.req.method === "GET" && relative(c.req.path) === LEAVE_PATH) return leave(c)
 
       const ticket = c.req.query(QUERY)
       if (ticket !== undefined) return enter(c, ticket)

@@ -439,6 +439,26 @@ describe("Viewer.auth", () => {
     expect((await app().request(Viewer.RENEW_PATH, { method: "POST", headers: { cookie } })).status).toBe(403)
   })
 
+  test("/viewer/leave 는 관전 쿠키를 지우고 같은 세션을 다시 못 쓰게 한다", async () => {
+    const { cookie } = await enter()
+    const renewed = (await app().request(Viewer.RENEW_PATH, { headers: { cookie } })).headers
+      .get("set-cookie")!
+      .split(";")[0]
+
+    const res = await app().request(Viewer.LEAVE_PATH, { headers: { cookie } })
+    expect(res.status).toBe(204)
+    expect(res.headers.get("set-cookie")).toContain("opencode-viewer-session=;")
+    expect(res.headers.get("cache-control")).toBe("no-store")
+
+    for (const value of [cookie, renewed]) {
+      expect(Viewer.open(value.split("=")[1])).toBeUndefined()
+      expect(await (await app().request("/session", { headers: { cookie: value } })).json()).toEqual({ viewer: false })
+      expect((await app().request(Viewer.RENEW_PATH, { headers: { cookie: value } })).headers.get("set-cookie")).toBeNull()
+    }
+
+    expect((await app().request(Viewer.LEAVE_PATH)).status).toBe(204)
+  })
+
   test("만료된 관전 쿠키로는 연장할 수 없다", async () => {
     const stale = Viewer.seal({ id: "op", name: "운영자" }, Date.now() - Viewer.MAX_AGE_MS - 1)!
     const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie: `opencode-viewer-session=${stale}` } })
