@@ -195,13 +195,17 @@ describe("Viewer.auth", () => {
     const { cookie } = await enter()
     const pinned = new Hono()
       .use(Viewer.auth())
-      .get("/*", (c) => c.json({ directory: c.req.header("x-opencode-directory") ?? null, viewer: Viewer.is(c.req.raw) }))
+      .get("/*", (c) =>
+        c.json({ directory: c.req.header("x-opencode-directory") ?? null, viewer: Viewer.is(c.req.raw) }),
+      )
     const none = await pinned.request("/file/content?path=a", { headers: { cookie } })
     const body = (await none.json()) as { directory: string | null; viewer: boolean }
     expect(body.viewer).toBe(true)
     expect(decodeURIComponent(body.directory ?? "")).toBe(Viewer.roots()[0])
 
-    const own = await pinned.request("/file/content?path=a", { headers: { cookie, "x-opencode-directory": encodeURIComponent(Viewer.roots()[0]) } })
+    const own = await pinned.request("/file/content?path=a", {
+      headers: { cookie, "x-opencode-directory": encodeURIComponent(Viewer.roots()[0]) },
+    })
     expect(((await own.json()) as { directory: string }).directory).toBe(encodeURIComponent(Viewer.roots()[0]))
   })
 
