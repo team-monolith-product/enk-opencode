@@ -55,7 +55,7 @@ describe("Viewer.owned", () => {
         expect(Viewer.owned("/doc/cycle/cyc_viewer_other")).toBe(false)
         expect(Viewer.owned("/doc/cycle", query({ sessionID: session.id }))).toBe(false)
         expect(Viewer.owned("/doc/cycle", query({ docID }))).toBe(false)
-        expect(Viewer.owned("/session/ses_unknown/message")).toBe(true)
+        expect(Viewer.owned("/session/ses_unknown/message")).toBe(false)
         expect(Viewer.owned("/config")).toBe(true)
       },
     })

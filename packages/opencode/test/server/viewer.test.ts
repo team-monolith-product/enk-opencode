@@ -276,6 +276,20 @@ describe("Viewer.auth", () => {
     const { cookie } = await enter()
     const res = await app().request("/file/content?path=.env", { headers: { cookie } })
     expect(res.status).toBe(403)
+    const root = Viewer.roots()[0]
+    const alias = path.join(root, `.viewer-alias-${Date.now()}.txt`)
+    const secret = path.join(root, `.env.viewer-${Date.now()}`)
+    await fs.writeFile(secret, "KEY=value\n")
+    await fs.symlink(secret, alias)
+    try {
+      const linked = await app().request(`/file/content?path=${encodeURIComponent(path.basename(alias))}`, {
+        headers: { cookie },
+      })
+      expect(linked.status).toBe(403)
+    } finally {
+      await fs.rm(alias, { force: true })
+      await fs.rm(secret, { force: true })
+    }
 
     const sessions = new Hono()
       .use(Viewer.auth())
@@ -484,6 +498,17 @@ describe("Viewer.auth", () => {
       share: "disabled",
     })
     expect(await (await redacting.request("/config")).json()).toEqual(config)
+  })
+
+  test("관전 세션의 에이전트·MCP 같은 설정 응답에서도 자격 증명을 지운다", async () => {
+    const { cookie } = await enter()
+    const agents = [{ name: "build", options: { apiKey: "sk-1", temperature: 0 } }]
+    const settings = new Hono().use(Viewer.auth()).get("/agent", (c) => c.json(agents))
+
+    expect(await (await settings.request("/agent", { headers: { cookie } })).json()).toEqual([
+      { name: "build", options: { temperature: 0 } },
+    ])
+    expect(await (await settings.request("/agent")).json()).toEqual(agents)
   })
 
   test("hub 모드: 관전 세션은 Hub OAuth 를 건너뛰고 서비스 경로에 쿠키를 둔다", async () => {

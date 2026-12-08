@@ -9,11 +9,19 @@ import { errors } from "../server/error"
 import { Viewer } from "../server/viewer"
 import { HistorySync } from "@/enk/history-sync"
 import { failures, ok } from "../server/enk-responses"
+import { Question } from "@/question"
 
 // Client reply to a server heartbeat ping (see Doc heartbeat). Cheap string check avoids JSON.parse
 // on the hot path; the only inbound control message on these channels is the pong.
 function isPong(data: string) {
   return data.includes('"pong"')
+}
+
+
+async function foreignQuestion(req: Request, sessionID: string, requestID: string) {
+  if (!Viewer.is(req)) return false
+  const pending = await Question.list()
+  return !pending.some((item) => String(item.id) === requestID && String(item.sessionID) === sessionID)
 }
 
 export const SessionDocRoutes = () =>
@@ -389,13 +397,14 @@ export const SessionDocRoutes = () =>
           return typeof (value as { readyState?: unknown }).readyState === "number"
         }
 
+        const denied = await foreignQuestion(c.req.raw, param.sessionID, query.requestID)
         let handle: ((() => void) & { pong: () => void }) | undefined
         let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
-            if (!isSocket(socket)) {
-              ws.close()
+            if (!isSocket(socket) || denied) {
+              ws.close(4003, "readonly viewer")
               return
             }
             unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
@@ -450,13 +459,14 @@ export const SessionDocRoutes = () =>
         ])
 
         const viewer = Viewer.is(c.req.raw)
+        const denied = await foreignQuestion(c.req.raw, param.sessionID, query.requestID)
         let handle: ((() => void) & { pong: () => void }) | undefined
         let unwatch: (() => void) | undefined
         return {
           onOpen(_event, ws) {
             const socket = ws.raw
-            if (!isSocket(socket)) {
-              ws.close()
+            if (!isSocket(socket) || denied) {
+              ws.close(4003, "readonly viewer")
               return
             }
             unwatch = Viewer.watch(c.req.raw, () => socket.close(4003, "viewer expired"))
