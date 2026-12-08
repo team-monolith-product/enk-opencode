@@ -28,10 +28,11 @@ export namespace Viewer {
   export const RENEW_PATH = "/viewer/renew"
   export const LEAVE_PATH = "/viewer/leave"
   export const LEFT_EVENT = "opencode.viewer.left"
+  export const RENEW_HEADER = "x-viewer-ticket"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
-  export const MAX_AGE_MS = 30 * 60 * 1000
+  export const MAX_AGE_MS = 5 * 60 * 1000
   export const LIFETIME_MS = 12 * 60 * 60 * 1000
   export const WATCH_MS = 60 * 1000
   export const EXPIRED_EVENT = "server.viewer.expired"
@@ -489,7 +490,10 @@ export namespace Viewer {
       marked.set(c.req.raw, session)
       HubActivity.untrack(c.req.raw)
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
-        const value = seal(session, Date.now(), session.iat, session.sid)
+        c.header("Cache-Control", "no-store")
+        const info = await verify(c.req.header(RENEW_HEADER) ?? "")
+        if (!info || info.id !== session.id) return c.json({ error: "readonly viewer expired" }, 403)
+        const value = seal(info, Date.now(), session.iat, session.sid)
         if (!value) return c.json({ error: "readonly viewer expired" }, 403)
         issue(c, value)
         return c.json({ ok: true })

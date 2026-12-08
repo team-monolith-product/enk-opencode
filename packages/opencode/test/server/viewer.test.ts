@@ -14,6 +14,7 @@ let rails: ReturnType<typeof Bun.serve>
 const seen: { authorization: string | null; body: unknown }[] = []
 const operators = new Set(["op"])
 const iframe = { "sec-fetch-dest": "iframe" }
+const renewing = { "x-viewer-ticket": "good" }
 
 beforeAll(() => {
   rails = Bun.serve({
@@ -153,7 +154,9 @@ describe("Viewer.auth", () => {
     expect(Viewer.seal({ id: "op", name: "운영자" }, now, now - Viewer.LIFETIME_MS)).toBeUndefined()
 
     await enter()
-    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie: `opencode-viewer-session=${near}` } })
+    const renew = await app().request(Viewer.RENEW_PATH, {
+      headers: { cookie: `opencode-viewer-session=${near}`, ...renewing },
+    })
     expect(renew.status).toBe(200)
     const renewed = renew.headers.get("set-cookie")!.split(";")[0].split("=")[1]
     expect(Viewer.open(renewed)!.exp).toBe(iat + Viewer.LIFETIME_MS)
@@ -187,7 +190,7 @@ describe("Viewer.auth", () => {
       return c.json({ ok: true })
     })
     await watching.request("/event", { headers: { cookie: `opencode-viewer-session=${dying}` } })
-    await app().request(Viewer.RENEW_PATH, { headers: { cookie: fresh } })
+    await app().request(Viewer.RENEW_PATH, { headers: { cookie: fresh, ...renewing } })
     await Bun.sleep(150)
     expect(closed).toBe(1)
   })
@@ -430,11 +433,17 @@ describe("Viewer.auth", () => {
     expect(Viewer.tracked()).not.toContain(sid)
   })
 
-  test("관전 중이면 /viewer/renew 로 화면 이동 없이 쿠키를 연장한다", async () => {
+  test("관전 중이면 새 티켓을 낸 /viewer/renew 로만 화면 이동 없이 쿠키를 연장한다", async () => {
     const { cookie } = await enter()
-    const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
+    const res = await app().request(Viewer.RENEW_PATH, { headers: { cookie, ...renewing } })
     expect(res.status).toBe(200)
     expect(res.headers.get("set-cookie")).toStartWith("opencode-viewer-session=")
+
+    const unticketed = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
+    expect(unticketed.status).toBe(403)
+    expect(unticketed.headers.get("set-cookie")).toBeNull()
+    const forged = await app().request(Viewer.RENEW_PATH, { headers: { cookie, "x-viewer-ticket": "bad" } })
+    expect(forged.status).toBe(403)
 
     const anon = await app().request(Viewer.RENEW_PATH)
     expect(anon.headers.get("set-cookie")).toBeNull()
@@ -445,7 +454,7 @@ describe("Viewer.auth", () => {
 
   test("/viewer/leave 는 관전 쿠키를 지우고 같은 세션을 다시 못 쓰게 한다", async () => {
     const { cookie } = await enter()
-    const renewed = (await app().request(Viewer.RENEW_PATH, { headers: { cookie } })).headers
+    const renewed = (await app().request(Viewer.RENEW_PATH, { headers: { cookie, ...renewing } })).headers
       .get("set-cookie")!
       .split(";")[0]
 
@@ -458,7 +467,7 @@ describe("Viewer.auth", () => {
       expect(Viewer.open(value.split("=")[1])).toBeUndefined()
       expect(await (await app().request("/session", { headers: { cookie: value } })).json()).toEqual({ viewer: false })
       expect(
-        (await app().request(Viewer.RENEW_PATH, { headers: { cookie: value } })).headers.get("set-cookie"),
+        (await app().request(Viewer.RENEW_PATH, { headers: { cookie: value, ...renewing } })).headers.get("set-cookie"),
       ).toBeNull()
     }
 
@@ -491,7 +500,7 @@ describe("Viewer.auth", () => {
     expect(await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)).toBe(false)
     const res = await app().request("/session", { headers: { cookie } })
     expect(res.status).toBe(403)
-    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie } })
+    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie, ...renewing } })
     expect(renew.status).toBe(403)
     expect(renew.headers.get("set-cookie")).toContain("Max-Age=0")
   })
