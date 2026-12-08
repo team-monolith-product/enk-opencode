@@ -67,8 +67,10 @@ export namespace Viewer {
     /^\/global\/sync-event$/i,
   ]
 
-  const SECRET_FIELD = /(^key|api_?key|access_?key|private_?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
-  const SECRET_MAPS = new Set(["headers", "environment", "env"])
+  const SECRET_FIELD =
+    /(^key|api[-_]?key|access[-_]?key|private[-_]?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
+  const SECRET_MAPS = /(headers|^environment|^env)$/i
+  const BOOT = crypto.randomUUID()
   const SETTINGS = /^\/(config|provider|global\/config|agent|mcp|lsp|formatter|command|skill|experimental\/tool)(\/|$)/i
 
   export function tracked(): string[] {
@@ -95,7 +97,7 @@ export namespace Viewer {
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, item]) => {
         if (SECRET_FIELD.test(key)) return []
-        return [[key, SECRET_MAPS.has(key) ? {} : scrub(item)]]
+        return [[key, SECRET_MAPS.test(key) ? {} : scrub(item)]]
       }),
     )
   }
@@ -270,7 +272,7 @@ export namespace Viewer {
   }
 
   function sign(body: string, key: string): string {
-    return createHmac("sha256", key).update(body).digest("base64url")
+    return createHmac("sha256", `${key}:${BOOT}`).update(body).digest("base64url")
   }
 
   export function seal(info: Info, now = Date.now(), iat = now, sid: string = crypto.randomUUID()): string | undefined {

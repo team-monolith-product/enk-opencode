@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import { Hono } from "hono"
 import { compress } from "hono/compress"
+import { createHmac } from "node:crypto"
 import { HubAuth } from "../../src/server/hub-auth"
 import { Viewer } from "../../src/server/viewer"
 
@@ -316,11 +317,7 @@ describe("Viewer.auth", () => {
   })
 
   test("세션 목록은 팀 작업 폴더의 세션만 관전 세션에 남긴다", () => {
-    const list = [
-      { id: "a", directory: Viewer.roots()[0] },
-      { id: "b", directory: "/tmp/other-project" },
-      { id: "c" },
-    ]
+    const list = [{ id: "a", directory: Viewer.roots()[0] }, { id: "b", directory: "/tmp/other-project" }, { id: "c" }]
     expect((Viewer.within(list) as { id: string }[]).map((item) => item.id)).toEqual(["a", "c"])
     expect(Viewer.within({ directory: "/tmp/other-project" })).toEqual({ directory: "/tmp/other-project" })
     const projects = [
@@ -453,10 +450,22 @@ describe("Viewer.auth", () => {
     for (const value of [cookie, renewed]) {
       expect(Viewer.open(value.split("=")[1])).toBeUndefined()
       expect(await (await app().request("/session", { headers: { cookie: value } })).json()).toEqual({ viewer: false })
-      expect((await app().request(Viewer.RENEW_PATH, { headers: { cookie: value } })).headers.get("set-cookie")).toBeNull()
+      expect(
+        (await app().request(Viewer.RENEW_PATH, { headers: { cookie: value } })).headers.get("set-cookie"),
+      ).toBeNull()
     }
 
     expect((await app().request(Viewer.LEAVE_PATH)).status).toBe(204)
+  })
+
+  test("팀 토큰만으로 서명한 쿠키는 받지 않는다(서버가 다시 뜨면 이전 관전 쿠키는 무효)", () => {
+    const now = Date.now()
+    const body = Buffer.from(
+      JSON.stringify({ id: "op", name: "운영자", exp: now + 60_000, iat: now, sid: "s" }),
+    ).toString("base64url")
+    const forged = `${body}.${createHmac("sha256", "team-token").update(body).digest("base64url")}`
+    expect(Viewer.open(forged)).toBeUndefined()
+    expect(Viewer.open(Viewer.seal({ id: "op", name: "운영자" }))).toBeDefined()
   })
 
   test("만료된 관전 쿠키로는 연장할 수 없다", async () => {
@@ -503,7 +512,10 @@ describe("Viewer.auth", () => {
   test("관전 세션의 설정·프로바이더 응답에서는 키를 지운다", async () => {
     const { cookie } = await enter()
     const config = {
-      provider: { openai: { options: { apiKey: "sk-1", baseURL: "https://x" }, key: "sk-2" } },
+      provider: {
+        openai: { options: { apiKey: "sk-1", baseURL: "https://x" }, key: "sk-2" },
+        gateway: { options: { aiGatewayHeaders: { "x-api-key": "k" }, "x-api-key": "k", region: "us" } },
+      },
       mcp: {
         gh: { headers: { Authorization: "Bearer t" }, environment: { TOKEN: "t" }, url: "https://m" },
         oauth: { oauth: { clientId: "c", clientSecret: "s", accessToken: "a" }, url: "https://o" },
@@ -516,7 +528,10 @@ describe("Viewer.auth", () => {
 
     const viewer = await (await redacting.request("/config", { headers: { cookie } })).json()
     expect(viewer).toEqual({
-      provider: { openai: { options: { baseURL: "https://x" } } },
+      provider: {
+        openai: { options: { baseURL: "https://x" } },
+        gateway: { options: { aiGatewayHeaders: {}, region: "us" } },
+      },
       mcp: {
         gh: { headers: {}, environment: {}, url: "https://m" },
         oauth: { oauth: { clientId: "c" }, url: "https://o" },
