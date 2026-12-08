@@ -83,7 +83,7 @@ export namespace Viewer {
     }
   }
 
-  const roots = lazy(() => {
+  export const roots = lazy(() => {
     const dirs = [ServeTargets.project()?.dir, ServeTargets.tutorial()?.dir].filter((dir): dir is string => !!dir)
     return (dirs.length ? dirs : [process.cwd()]).map((dir) => Filesystem.resolve(dir))
   })
@@ -210,6 +210,12 @@ export namespace Viewer {
     return () => clearInterval(timer)
   }
 
+  function pin(c: Context) {
+    const headers = new Headers(c.req.raw.headers)
+    headers.set("x-opencode-directory", encodeURIComponent(roots()[0]))
+    c.req.raw = new Request(c.req.raw, { headers })
+  }
+
   function strip(c: Context, readonly: boolean): Response {
     const url = new URL(c.req.url)
     url.searchParams.delete(QUERY)
@@ -275,6 +281,9 @@ export namespace Viewer {
       }
 
       remember(session)
+      const upgrade = !!c.req.header("upgrade")
+      const directory = c.req.query("directory") || c.req.header("x-opencode-directory")
+      if (!directory && !upgrade) pin(c)
       marked.set(c.req.raw, session)
       HubActivity.untrack(c.req.raw)
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
@@ -283,9 +292,8 @@ export namespace Viewer {
         issue(c, value)
         return c.json({ ok: true })
       }
-      const directory = c.req.query("directory") || c.req.header("x-opencode-directory")
       const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
-      if (!allowed(c.req.method, relative(c.req.path), !!c.req.header("upgrade")) || !scoped(directory, workspace)) {
+      if (!allowed(c.req.method, relative(c.req.path), upgrade) || !scoped(directory, workspace)) {
         return c.json({ error: "readonly viewer" }, 403)
       }
       return next()
