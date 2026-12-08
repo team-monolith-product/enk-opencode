@@ -38,7 +38,11 @@ export const SessionDocRoutes = () =>
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
       async (c) => {
-        return c.json(Doc.prompt(c.req.valid("param").sessionID))
+        const sessionID = c.req.valid("param").sessionID
+        if (!Viewer.is(c.req.raw)) return c.json(Doc.prompt(sessionID))
+        const existing = Doc.findPrompt(sessionID)
+        if (!existing) return c.json({ error: "readonly viewer" }, 403)
+        return c.json(existing)
       },
     )
     .post(
