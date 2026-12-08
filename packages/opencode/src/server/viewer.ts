@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono"
 import { createHmac, timingSafeEqual } from "node:crypto"
-import { resolve as resolvePath } from "node:path"
+import { isAbsolute, resolve as resolvePath } from "node:path"
 import { deleteCookie, getCookie, setCookie } from "hono/cookie"
 import { eq } from "drizzle-orm"
 import z from "zod"
@@ -251,8 +251,16 @@ export namespace Viewer {
     return roots().some((root) => Filesystem.contains(dir, root))
   }
 
-  export function visible(directory: string | undefined): boolean {
-    return !directory || directory === "global" || scoped(directory, undefined)
+  export function visible(event: unknown): boolean {
+    const item = event as { directory?: unknown; payload?: { properties?: Record<string, unknown> } } | undefined
+    const directory = item?.directory
+    if (directory === "global") return true
+    if (typeof directory === "string") return isAbsolute(decode(directory)) && scoped(directory, undefined)
+    if (directory !== undefined) return false
+    const properties = item?.payload?.properties
+    return [properties?.["directory"], properties?.["worktree"]].every(
+      (path) => typeof path !== "string" || visibleProject(path),
+    )
   }
 
   function secret(): string | undefined {
