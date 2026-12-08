@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono"
 import { createHmac, timingSafeEqual } from "node:crypto"
-import { isAbsolute, resolve as resolvePath } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { deleteCookie, getCookie, setCookie } from "hono/cookie"
 import { eq } from "drizzle-orm"
 import z from "zod"
@@ -184,7 +184,7 @@ export namespace Viewer {
 
   export function inside(directory: string, path: string | undefined): boolean {
     if (!path) return true
-    const target = Filesystem.resolve(resolvePath(decode(directory), path))
+    const target = Filesystem.resolve(join(decode(directory), path))
     return roots().some((root) => Filesystem.contains(root, target))
   }
 
@@ -192,7 +192,7 @@ export namespace Viewer {
 
   function secretRead(path: string, directory: string, file: string | undefined): boolean {
     if (!/^\/file\/content$/i.test(path) || !file) return false
-    const target = Filesystem.resolve(resolvePath(decode(directory), file))
+    const target = Filesystem.resolve(join(decode(directory), file))
     return EnvFile.isSecretFile(file) || EnvFile.isSecretFile(target)
   }
 

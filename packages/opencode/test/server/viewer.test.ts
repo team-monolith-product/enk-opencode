@@ -236,7 +236,8 @@ describe("Viewer.auth", () => {
         await fs.rm(encoded, { force: true })
       }
       expect(Viewer.inside(root, "package.json")).toBe(true)
-      expect(Viewer.inside(root, "/etc/passwd")).toBe(false)
+      expect(Viewer.inside(root, `/${path.basename(link)}/secret.txt`)).toBe(false)
+      expect(Viewer.inside(root, "../../../../etc/passwd")).toBe(false)
       expect(Viewer.inside(root, undefined)).toBe(true)
 
       const { cookie } = await enter()
