@@ -475,6 +475,7 @@ export const SessionDocRoutes = () =>
               requestID: query.requestID,
               actorID: query.actorID,
               peer: { send: (data) => { if (socket.readyState === 1) socket.send(data) }, close: () => socket.close() },
+              observer: viewer,
             })
           },
           onMessage(event) {

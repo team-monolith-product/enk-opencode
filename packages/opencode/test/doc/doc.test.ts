@@ -3655,6 +3655,53 @@ describe("doc", () => {
     })
   })
 
+  test("a viewer joining with a participant's actorID does not keep that participant present", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      init: InstanceBootstrap,
+      fn: async () => {
+        await Project.fromDirectory(tmp.path)
+        const session = await Session.create({})
+        const alice = Doc.actorUpsert({ sessionID: session.id, name: "Alice" })
+        const requestID = "question_presence_viewer"
+        const stopA = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: alice.actorID,
+          peer: { send: () => {} },
+        })
+        Doc.questionPresenceSet({
+          sessionID: session.id,
+          requestID,
+          entry: { actorID: alice.actorID, name: "Alice", color: "#fff", qIndex: 0, selection: ["A"], customFocused: false },
+        })
+        const stopViewer = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: alice.actorID,
+          peer: { send: () => {} },
+          observer: true,
+        })
+        stopA()
+        await Bun.sleep(2_300)
+
+        const seen: Doc.QuestionChannelEvent[] = []
+        const stopB = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: "actor_after" as never,
+          peer: { send: (data) => seen.push(JSON.parse(data) as Doc.QuestionChannelEvent) },
+        })
+        expect(seen.find((e) => e.type === "presence")?.presence ?? []).toEqual([])
+
+        stopViewer()
+        stopB()
+        Doc.questionDraftReset(requestID)
+      },
+    })
+  }, 10_000)
+
   test("stop vote routes through the doc submit socket and cancels on consensus", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
