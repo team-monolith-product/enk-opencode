@@ -111,6 +111,28 @@ describe("doc", () => {
     })
   })
 
+  test("pull of an unknown subdoc does not change the shared doc", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      init: InstanceBootstrap,
+      fn: async () => {
+        await Project.fromDirectory(tmp.path)
+        const session = await Session.create({})
+        const { docID } = Doc.prompt(session.id)
+        const before = Doc.syncPull({ docID, guid: docID, state: new Uint8Array() })
+
+        Doc.syncPull({ docID, guid: "probe", state: new Uint8Array() })
+
+        const after = Doc.syncPull({ docID, guid: docID, state: new Uint8Array() })
+        expect(after?.data).toEqual(before?.data)
+        const remote = new Y.Doc({ guid: docID })
+        if (after) Y.applyUpdate(remote, after.data)
+        expect(Array.from(remote.getSubdocs()).map((doc) => doc.guid)).not.toContain("probe")
+      },
+    })
+  })
+
   test("page subdoc push registers root subdoc", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({

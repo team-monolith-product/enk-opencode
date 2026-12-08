@@ -301,6 +301,12 @@ describe("Viewer.auth", () => {
     ]
     expect((Viewer.within(list) as { id: string }[]).map((item) => item.id)).toEqual(["a", "c"])
     expect(Viewer.within({ directory: "/tmp/other-project" })).toEqual({ directory: "/tmp/other-project" })
+    const projects = [
+      { id: "own", worktree: Viewer.roots()[0] },
+      { id: "parent", worktree: "/" },
+      { id: "other", worktree: "/tmp/other-project" },
+    ]
+    expect((Viewer.within(projects) as { id: string }[]).map((item) => item.id)).toEqual(["own", "parent"])
   })
 
   test("폴더 구분 없이 대화를 모아 주는 경로는 관전 세션에 막힌다", () => {
@@ -456,7 +462,12 @@ describe("Viewer.auth", () => {
     const { cookie } = await enter()
     const config = {
       provider: { openai: { options: { apiKey: "sk-1", baseURL: "https://x" }, key: "sk-2" } },
-      mcp: { gh: { headers: { Authorization: "Bearer t" }, environment: { TOKEN: "t" }, url: "https://m" } },
+      mcp: {
+        gh: { headers: { Authorization: "Bearer t" }, environment: { TOKEN: "t" }, url: "https://m" },
+        oauth: { oauth: { clientId: "c", clientSecret: "s", accessToken: "a" }, url: "https://o" },
+      },
+      lsp: { ts: { env: { NPM_TOKEN: "t" }, command: ["ts"] } },
+      keybinds: { leader: "ctrl+x" },
       share: "disabled",
     }
     const redacting = new Hono().use(Viewer.auth()).get("/config", (c) => c.json(Viewer.redact(c.req.raw, config)))
@@ -464,7 +475,12 @@ describe("Viewer.auth", () => {
     const viewer = await (await redacting.request("/config", { headers: { cookie } })).json()
     expect(viewer).toEqual({
       provider: { openai: { options: { baseURL: "https://x" } } },
-      mcp: { gh: { headers: {}, environment: {}, url: "https://m" } },
+      mcp: {
+        gh: { headers: {}, environment: {}, url: "https://m" },
+        oauth: { oauth: { clientId: "c" }, url: "https://o" },
+      },
+      lsp: { ts: { env: {}, command: ["ts"] } },
+      keybinds: { leader: "ctrl+x" },
       share: "disabled",
     })
     expect(await (await redacting.request("/config")).json()).toEqual(config)

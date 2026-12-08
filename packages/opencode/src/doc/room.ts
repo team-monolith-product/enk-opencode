@@ -104,8 +104,13 @@ export function apply(id: DocID, guid: string, data: Uint8Array) {
   Y.applyUpdate(target(room(id), guid).doc, data)
 }
 
+function find(r: Room, guid: string): Y.Doc {
+  if (guid === r.doc.guid) return r.doc
+  return Array.from(r.doc.getSubdocs()).find((sub) => sub.guid === guid) ?? new Y.Doc({ guid })
+}
+
 export function pull(id: DocID, guid: string, state: Uint8Array) {
-  const doc = target(room(id), guid).doc
+  const doc = find(room(id), guid)
   const update = Y.encodeStateAsUpdate(doc, state.length > 0 ? state : undefined)
   const vector = Y.encodeStateVector(doc)
   if (update.length === 0) return null
