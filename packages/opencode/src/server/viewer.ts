@@ -67,6 +67,7 @@ export namespace Viewer {
 
   const SECRET_FIELD = /(^key|api_?key|access_?key|private_?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
   const SECRET_MAPS = new Set(["headers", "environment", "env"])
+  const SETTINGS = /^\/(config|provider|global\/config|agent|mcp|lsp|formatter|command|skill|experimental\/tool)(\/|$)/i
 
   export function tracked(): string[] {
     return [...expiry.keys()]
@@ -183,8 +184,10 @@ export namespace Viewer {
 
   export const SECRET_TEXT = "(관전 중에는 .env 내용을 볼 수 없어요)"
 
-  function secretRead(path: string, file: string | undefined): boolean {
-    return /^\/file\/content$/i.test(path) && !!file && EnvFile.isSecretFile(decode(file))
+  function secretRead(path: string, directory: string, file: string | undefined): boolean {
+    if (!/^\/file\/content$/i.test(path) || !file) return false
+    const target = Filesystem.resolve(resolvePath(decode(directory), decode(file)))
+    return EnvFile.isSecretFile(decode(file)) || EnvFile.isSecretFile(target)
   }
 
   function secretTool(state: unknown): boolean {
@@ -229,8 +232,7 @@ export namespace Viewer {
     if (doc) return sessionOwned(docSession(decode(doc)))
     const session = path.match(/^\/session\/(ses_[^/]+)/i)?.[1]
     if (!session) return true
-    const directory = sessionDirectory(session)
-    return !directory || scoped(directory, undefined)
+    return sessionOwned(decode(session))
   }
 
   export function within(value: unknown): unknown {
@@ -454,20 +456,22 @@ export namespace Viewer {
       }
       const workspace = c.req.query("workspace") || c.req.header("x-opencode-workspace")
       const path = relative(c.req.path)
-      const base = c.req.header("x-opencode-directory") || c.req.query("directory") || roots()[0]
+      const base = c.req.query("directory") || c.req.header("x-opencode-directory") || roots()[0]
       if (
         !allowed(c.req.method, path, upgrade) ||
         !scoped(directory, workspace) ||
         !owned(path, (name) => c.req.query(name)) ||
         !inside(base, c.req.query("path")) ||
-        secretRead(path, c.req.query("path"))
+        secretRead(path, base, c.req.query("path"))
       ) {
         return c.json({ error: "readonly viewer" }, 403)
       }
       await next()
-      if (!/^\/(session|project)(\/|$)/i.test(path)) return
+      const settings = SETTINGS.test(path)
+      if (!settings && !/^\/(session|project)(\/|$)/i.test(path)) return
       if (!c.res.headers.get("content-type")?.includes("application/json")) return
-      const body = sanitize(within(await c.res.clone().json()))
+      const json = await c.res.clone().json()
+      const body = settings ? scrub(json) : sanitize(within(json))
       const headers = new Headers(c.res.headers)
       headers.delete("content-length")
       c.res = new Response(JSON.stringify(body), { status: c.res.status, headers })
