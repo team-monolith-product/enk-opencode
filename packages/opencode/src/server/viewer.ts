@@ -14,7 +14,9 @@ import { lazy } from "../util/lazy"
 import { Log } from "../util/log"
 import type { SessionID } from "../session/schema"
 import { SessionTable } from "../session/session.sql"
+import { Snapshot } from "../snapshot"
 import { Database } from "../storage/db"
+import { EnvFile } from "../util/env-file"
 import { HubActivity } from "./hub-activity"
 import { HubAuth } from "./hub-auth"
 
@@ -53,13 +55,18 @@ export namespace Viewer {
 
   const HIDDEN = [
     /^\/pty(\/|$)/i,
+    /^\/env-file\/[^/]+\/value$/i,
     /^\/provider\/auth$/i,
     /^\/auth(\/|$)/i,
     /^\/tui(\/|$)/i,
+    /^\/find$/i,
     /^\/github\/repositories$/i,
     /^\/experimental\/(session|worktree|resource)(\/|$)/i,
     /^\/global\/sync-event$/i,
   ]
+
+  const SECRET_FIELDS = new Set(["apiKey", "key", "token", "secret", "password", "authorization"])
+  const SECRET_MAPS = new Set(["headers", "environment"])
 
   export function tracked(): string[] {
     return [...expiry.keys()]
@@ -73,6 +80,21 @@ export namespace Viewer {
     if (upgrade) return method === "GET" && SOCKETS.some((rule) => rule.test(path))
     if (method !== "GET" && method !== "HEAD") return false
     return !HIDDEN.some((rule) => rule.test(path))
+  }
+
+  export function redact<T>(req: Request, value: T): T {
+    return is(req) ? (scrub(value) as T) : value
+  }
+
+  function scrub(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(scrub)
+    if (!value || typeof value !== "object") return value
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, item]) => {
+        if (SECRET_FIELDS.has(key)) return []
+        return [[key, SECRET_MAPS.has(key) ? {} : scrub(item)]]
+      }),
+    )
   }
 
   function prefix(): string {
@@ -132,6 +154,41 @@ export namespace Viewer {
     if (!path) return true
     const target = Filesystem.resolve(resolvePath(decode(directory), decode(path)))
     return roots().some((root) => Filesystem.contains(root, target))
+  }
+
+  export const SECRET_TEXT = "(관전 중에는 .env 내용을 볼 수 없어요)"
+
+  function secretRead(path: string, file: string | undefined): boolean {
+    return /^\/file\/content$/i.test(path) && !!file && EnvFile.isSecretFile(decode(file))
+  }
+
+  function secretTool(state: unknown): boolean {
+    const input = (state as { input?: Record<string, unknown> } | undefined)?.input
+    if (!input) return false
+    const file = [input["filePath"], input["path"], input["file"]].find((item) => typeof item === "string")
+    if (typeof file === "string" && EnvFile.isSecretFile(file)) return true
+    const command = input["command"]
+    return typeof command === "string" && /(^|[\s/'"])\.env(\.[\w-]+)?\b/.test(command)
+  }
+
+  export function sanitize(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(sanitize)
+    if (!value || typeof value !== "object") return value
+    const item = value as Record<string, unknown>
+    if (
+      typeof item["file"] === "string" &&
+      ("before" in item || "after" in item || "patch" in item) &&
+      EnvFile.isSecretFile(item["file"])
+    ) {
+      const before = EnvFile.mask(String(item["before"] ?? ""))
+      const after = EnvFile.mask(String(item["after"] ?? ""))
+      return { ...item, before, after, patch: Snapshot.unifiedPatch(item["file"], before, after) }
+    }
+    if (item["type"] === "tool" && secretTool(item["state"])) {
+      const state = item["state"] as Record<string, unknown>
+      return { ...item, state: { ...state, output: SECRET_TEXT, metadata: {}, attachments: undefined } }
+    }
+    return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, sanitize(child)]))
   }
 
   export function owned(path: string): boolean {
@@ -347,11 +404,18 @@ export namespace Viewer {
         !allowed(c.req.method, path, upgrade) ||
         !scoped(directory, workspace) ||
         !owned(path) ||
-        !inside(base, c.req.query("path"))
+        !inside(base, c.req.query("path")) ||
+        secretRead(path, c.req.query("path"))
       ) {
         return c.json({ error: "readonly viewer" }, 403)
       }
-      return next()
+      await next()
+      if (!/^\/session(\/|$)/i.test(path)) return
+      if (!c.res.headers.get("content-type")?.includes("application/json")) return
+      const body = sanitize(await c.res.clone().json())
+      const headers = new Headers(c.res.headers)
+      headers.delete("content-length")
+      c.res = new Response(JSON.stringify(body), { status: c.res.status, headers })
     }
   }
 }

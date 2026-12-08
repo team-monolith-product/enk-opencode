@@ -84,7 +84,7 @@ describe("Viewer.auth", () => {
     expect(await res.json()).toEqual({ viewer: false })
   })
 
-  test("관전 세션은 .env 값·검색까지 조회는 통과하고 쓰기·터미널은 403", async () => {
+  test("관전 세션은 조회만 통과하고 쓰기·터미널·키 조회는 403", async () => {
     const { cookie } = await enter()
     const call = (url: string, init: RequestInit = {}) =>
       app().request(url, { ...init, headers: { cookie, ...(init.headers ?? {}) } })
@@ -99,12 +99,12 @@ describe("Viewer.auth", () => {
     expect((await call("/file/content", { method: "PATCH" })).status).toBe(403)
     expect((await call("/file", { method: "DELETE" })).status).toBe(403)
     expect((await call("/pty")).status).toBe(403)
-    expect((await call("/env-file/OPENAI_API_KEY/value")).status).toBe(200)
+    expect((await call("/env-file/OPENAI_API_KEY/value")).status).toBe(403)
     expect((await call("/provider/auth")).status).toBe(403)
-    expect((await call("/find?pattern=KEY")).status).toBe(200)
+    expect((await call("/find?pattern=KEY")).status).toBe(403)
     expect((await call("/github/repositories")).status).toBe(403)
     expect((await call("/PTY")).status).toBe(403)
-    expect((await call("/env-file/OPENAI_API_KEY", { method: "PUT" })).status).toBe(403)
+    expect((await call("/env-file/A/%76alue")).status).toBe(403)
     expect((await call("/find/file?query=a")).status).toBe(200)
   })
 
@@ -233,6 +233,54 @@ describe("Viewer.auth", () => {
       await fs.rm(link, { force: true })
       await fs.rm(outside, { recursive: true, force: true })
     }
+  })
+
+  test("관전 세션에는 .env 내용이 diff·도구 출력·파일 열기 어디로도 나가지 않는다", async () => {
+    const diff = { file: "app/.env", before: "KEY=old\n", after: "KEY=new\n", patch: "x", additions: 1, deletions: 1 }
+    const clean = Viewer.sanitize({ summary: { diffs: [diff, { file: "index.html", before: "a", after: "b" }] } }) as {
+      summary: { diffs: { file: string; before: string; after: string; patch: string }[] }
+    }
+    expect(clean.summary.diffs[0].before).not.toContain("old")
+    expect(clean.summary.diffs[0].after).not.toContain("new")
+    expect(clean.summary.diffs[0].patch).not.toContain("new")
+    expect(clean.summary.diffs[1].after).toBe("b")
+
+    const read = Viewer.sanitize({
+      type: "tool",
+      tool: "read",
+      state: { input: { filePath: "/w/.env.local" }, output: "KEY=v" },
+    }) as {
+      state: { output: string }
+    }
+    expect(read.state.output).toBe(Viewer.SECRET_TEXT)
+    const shell = Viewer.sanitize({
+      type: "tool",
+      tool: "bash",
+      state: { input: { command: "cat .env" }, output: "KEY=v" },
+    }) as {
+      state: { output: string }
+    }
+    expect(shell.state.output).toBe(Viewer.SECRET_TEXT)
+    const other = Viewer.sanitize({
+      type: "tool",
+      tool: "read",
+      state: { input: { filePath: "index.html" }, output: "ok" },
+    }) as {
+      state: { output: string }
+    }
+    expect(other.state.output).toBe("ok")
+
+    const { cookie } = await enter()
+    const res = await app().request("/file/content?path=.env", { headers: { cookie } })
+    expect(res.status).toBe(403)
+
+    const sessions = new Hono()
+      .use(Viewer.auth())
+      .get("/session/:id/message", (c) => c.json([{ info: { summary: { diffs: [diff] } } }]))
+    const masked = await (await sessions.request("/session/ses_x/message", { headers: { cookie } })).text()
+    expect(masked).not.toContain("KEY=new")
+    const plain = await (await sessions.request("/session/ses_x/message")).text()
+    expect(plain).toContain("KEY=new")
   })
 
   test("전역 이벤트는 팀 작업 폴더와 서버 전체 이벤트만 관전 세션에 보낸다", () => {
@@ -389,6 +437,24 @@ describe("Viewer.auth", () => {
     const res = await app().request("//evil.example/x?viewer_ticket=good", { headers: iframe })
     expect(res.status).toBe(302)
     expect(res.headers.get("location")).toStartWith("/evil.example/x?")
+  })
+
+  test("관전 세션의 설정·프로바이더 응답에서는 키를 지운다", async () => {
+    const { cookie } = await enter()
+    const config = {
+      provider: { openai: { options: { apiKey: "sk-1", baseURL: "https://x" }, key: "sk-2" } },
+      mcp: { gh: { headers: { Authorization: "Bearer t" }, environment: { TOKEN: "t" }, url: "https://m" } },
+      share: "disabled",
+    }
+    const redacting = new Hono().use(Viewer.auth()).get("/config", (c) => c.json(Viewer.redact(c.req.raw, config)))
+
+    const viewer = await (await redacting.request("/config", { headers: { cookie } })).json()
+    expect(viewer).toEqual({
+      provider: { openai: { options: { baseURL: "https://x" } } },
+      mcp: { gh: { headers: {}, environment: {}, url: "https://m" } },
+      share: "disabled",
+    })
+    expect(await (await redacting.request("/config")).json()).toEqual(config)
   })
 
   test("hub 모드: 관전 세션은 Hub OAuth 를 건너뛰고 서비스 경로에 쿠키를 둔다", async () => {
