@@ -134,7 +134,7 @@ export const GlobalRoutes = lazy(() =>
         return streamEvents(c, (q) => {
           async function handler(event: any) {
             if (viewer && !Viewer.visible(event?.directory)) return
-            q.push(JSON.stringify(event))
+            q.push(JSON.stringify(viewer ? Viewer.sanitize(event) : event))
           }
           GlobalBus.on("event", handler)
           return () => GlobalBus.off("event", handler)
@@ -205,7 +205,7 @@ export const GlobalRoutes = lazy(() =>
         },
       }),
       async (c) => {
-        return c.json(await Config.getGlobal())
+        return c.json(Viewer.redact(c.req.raw, await Config.getGlobal()))
       },
     )
     .patch(

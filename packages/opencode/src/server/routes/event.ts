@@ -67,8 +67,9 @@ export const EventRoutes = () =>
           q.push(JSON.stringify({ type: Viewer.EXPIRED_EVENT, properties: {} }))
           stop()
         })
+        const viewer = Viewer.is(c.req.raw)
         const unsub = Bus.subscribeAll((event) => {
-          q.push(JSON.stringify(event))
+          q.push(JSON.stringify(viewer ? Viewer.sanitize(event) : event))
           if (event.type === Bus.InstanceDisposed.type) {
             stop()
           }
