@@ -313,14 +313,18 @@ export namespace Doc {
     loadUpdates(id)
   }
 
-  export const prompt = fn(SessionID.zod, (sessionID) => {
+  export const findPrompt = fn(SessionID.zod, (sessionID) => {
     const existing = Database.use((db) =>
       db.select().from(SessionPromptDocTable).where(eq(SessionPromptDocTable.session_id, sessionID)).get(),
     )
-    if (existing) {
-      ensureLoaded(existing.doc_id)
-      return { docID: existing.doc_id, sessionID }
-    }
+    if (!existing) return
+    ensureLoaded(existing.doc_id)
+    return { docID: existing.doc_id, sessionID }
+  })
+
+  export const prompt = fn(SessionID.zod, (sessionID) => {
+    const existing = findPrompt(sessionID)
+    if (existing) return existing
 
     const docID = DocID.ascending()
     Database.use((db) => {
