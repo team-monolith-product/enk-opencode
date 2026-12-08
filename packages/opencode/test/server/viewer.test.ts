@@ -191,6 +191,20 @@ describe("Viewer.auth", () => {
     expect(closed).toBe(0)
   })
 
+  test("관전 세션이 폴더를 지정하지 않으면 서버 기본 폴더 대신 팀 작업 폴더로 고정한다", async () => {
+    const { cookie } = await enter()
+    const pinned = new Hono()
+      .use(Viewer.auth())
+      .get("/*", (c) => c.json({ directory: c.req.header("x-opencode-directory") ?? null, viewer: Viewer.is(c.req.raw) }))
+    const none = await pinned.request("/file/content?path=a", { headers: { cookie } })
+    const body = (await none.json()) as { directory: string | null; viewer: boolean }
+    expect(body.viewer).toBe(true)
+    expect(decodeURIComponent(body.directory ?? "")).toBe(Viewer.roots()[0])
+
+    const own = await pinned.request("/file/content?path=a", { headers: { cookie, "x-opencode-directory": encodeURIComponent(Viewer.roots()[0]) } })
+    expect(((await own.json()) as { directory: string }).directory).toBe(encodeURIComponent(Viewer.roots()[0]))
+  })
+
   test("관전 세션은 팀 작업 폴더 밖을 기준 폴더로 쓸 수 없다", async () => {
     const { cookie } = await enter()
     const call = (url: string, headers: Record<string, string> = {}) =>
