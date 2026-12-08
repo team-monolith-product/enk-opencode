@@ -225,6 +225,13 @@ describe("Viewer.auth", () => {
     await fs.symlink(outside, link)
     try {
       expect(Viewer.inside(root, `${path.basename(link)}/secret.txt`)).toBe(false)
+      const encoded = path.join(root, `${path.basename(link)}%2Fx`)
+      await fs.symlink(outside, encoded)
+      try {
+        expect(Viewer.inside(root, `${path.basename(encoded)}/secret.txt`)).toBe(false)
+      } finally {
+        await fs.rm(encoded, { force: true })
+      }
       expect(Viewer.inside(root, "package.json")).toBe(true)
       expect(Viewer.inside(root, "/etc/passwd")).toBe(false)
       expect(Viewer.inside(root, undefined)).toBe(true)
@@ -456,6 +463,8 @@ describe("Viewer.auth", () => {
     }
 
     expect((await app().request(Viewer.LEAVE_PATH)).status).toBe(204)
+    const framed = await app().request(Viewer.LEAVE_PATH, { headers: iframe })
+    expect(await framed.text()).toContain(Viewer.LEFT_EVENT)
   })
 
   test("팀 토큰만으로 서명한 쿠키는 받지 않는다(서버가 다시 뜨면 이전 관전 쿠키는 무효)", () => {

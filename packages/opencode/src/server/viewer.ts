@@ -27,6 +27,7 @@ export namespace Viewer {
   const COOKIE = "opencode-viewer-session"
   export const RENEW_PATH = "/viewer/renew"
   export const LEAVE_PATH = "/viewer/leave"
+  export const LEFT_EVENT = "opencode.viewer.left"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
@@ -182,7 +183,7 @@ export namespace Viewer {
 
   export function inside(directory: string, path: string | undefined): boolean {
     if (!path) return true
-    const target = Filesystem.resolve(resolvePath(decode(directory), decode(path)))
+    const target = Filesystem.resolve(resolvePath(decode(directory), path))
     return roots().some((root) => Filesystem.contains(root, target))
   }
 
@@ -190,8 +191,8 @@ export namespace Viewer {
 
   function secretRead(path: string, directory: string, file: string | undefined): boolean {
     if (!/^\/file\/content$/i.test(path) || !file) return false
-    const target = Filesystem.resolve(resolvePath(decode(directory), decode(file)))
-    return EnvFile.isSecretFile(decode(file)) || EnvFile.isSecretFile(target)
+    const target = Filesystem.resolve(resolvePath(decode(directory), file))
+    return EnvFile.isSecretFile(file) || EnvFile.isSecretFile(target)
   }
 
   function secretTool(state: unknown): boolean {
@@ -457,7 +458,8 @@ export namespace Viewer {
     }
     deleteCookie(c, COOKIE, { path: prefix() || "/" })
     c.header("Cache-Control", "no-store")
-    return c.body(null, 204)
+    if (c.req.header("sec-fetch-dest") !== "iframe") return c.body(null, 204)
+    return c.html(`<!doctype html><script>parent.postMessage({type:"${LEFT_EVENT}"},"*")</script>`)
   }
 
   export function auth(): MiddlewareHandler {
