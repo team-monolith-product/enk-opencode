@@ -65,8 +65,8 @@ export namespace Viewer {
     /^\/global\/sync-event$/i,
   ]
 
-  const SECRET_FIELDS = new Set(["apiKey", "key", "token", "secret", "password", "authorization"])
-  const SECRET_MAPS = new Set(["headers", "environment"])
+  const SECRET_FIELD = /(^key|api_?key|access_?key|private_?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
+  const SECRET_MAPS = new Set(["headers", "environment", "env"])
 
   export function tracked(): string[] {
     return [...expiry.keys()]
@@ -91,7 +91,7 @@ export namespace Viewer {
     if (!value || typeof value !== "object") return value
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, item]) => {
-        if (SECRET_FIELDS.has(key)) return []
+        if (SECRET_FIELD.test(key)) return []
         return [[key, SECRET_MAPS.has(key) ? {} : scrub(item)]]
       }),
     )
@@ -236,9 +236,17 @@ export namespace Viewer {
   export function within(value: unknown): unknown {
     if (!Array.isArray(value)) return value
     return value.filter((item) => {
-      const directory = (item as { directory?: unknown } | null)?.directory
-      return typeof directory !== "string" || scoped(directory, undefined)
+      const entry = item as { directory?: unknown; worktree?: unknown } | null
+      return [entry?.directory, entry?.worktree].every(
+        (directory) => typeof directory !== "string" || visibleProject(directory),
+      )
     })
+  }
+
+  function visibleProject(directory: string): boolean {
+    if (scoped(directory, undefined)) return true
+    const dir = Filesystem.resolve(decode(directory))
+    return roots().some((root) => Filesystem.contains(dir, root))
   }
 
   export function visible(directory: string | undefined): boolean {
@@ -457,7 +465,7 @@ export namespace Viewer {
         return c.json({ error: "readonly viewer" }, 403)
       }
       await next()
-      if (!/^\/session(\/|$)/i.test(path)) return
+      if (!/^\/(session|project)(\/|$)/i.test(path)) return
       if (!c.res.headers.get("content-type")?.includes("application/json")) return
       const body = sanitize(within(await c.res.clone().json()))
       const headers = new Headers(c.res.headers)
