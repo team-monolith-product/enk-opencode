@@ -130,8 +130,10 @@ export const GlobalRoutes = lazy(() =>
         c.header("X-Accel-Buffering", "no")
         c.header("X-Content-Type-Options", "nosniff")
 
+        const viewer = Viewer.is(c.req.raw)
         return streamEvents(c, (q) => {
           async function handler(event: any) {
+            if (viewer && !Viewer.visible(event?.directory)) return
             q.push(JSON.stringify(event))
           }
           GlobalBus.on("event", handler)
