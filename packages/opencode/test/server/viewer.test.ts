@@ -64,6 +64,8 @@ describe("Viewer.auth", () => {
     expect(location.searchParams.get("viewer_ticket")).toBeNull()
     expect(location.searchParams.get("readonly")).toBe("true")
     expect(location.searchParams.get("user")).toBe("op||운영자")
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(res.headers.get("cache-control")).toBe("no-store")
     expect(seen.at(-1)).toEqual({ authorization: "token team-token", body: { ticket: "good" } })
   })
 

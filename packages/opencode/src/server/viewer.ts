@@ -371,6 +371,8 @@ export namespace Viewer {
     url.searchParams.delete(QUERY)
     if (readonly) url.searchParams.set("readonly", "true")
     const path = "/" + relative(c.req.path).replace(/^\/+/, "")
+    c.header("Cache-Control", "no-store")
+    c.header("Referrer-Policy", "no-referrer")
     return c.redirect(`${prefix()}${path}${url.search}`)
   }
 
