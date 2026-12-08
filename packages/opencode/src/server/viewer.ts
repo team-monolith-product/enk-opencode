@@ -26,10 +26,13 @@ export namespace Viewer {
   export const QUERY = "viewer_ticket"
   const COOKIE = "opencode-viewer-session"
   export const RENEW_PATH = "/viewer/renew"
+  export const LEAVE_PATH = "/viewer/leave"
+  export const LEFT_EVENT = "opencode.viewer.left"
+  export const RENEW_HEADER = "x-viewer-ticket"
   const VERIFY_ROUTE = "/api/v1/opencode/viewer_ticket/verify"
   const CHECK_ROUTE = "/api/v1/opencode/viewer_ticket/check"
   export const CHECK_INTERVAL_MS = 5 * 60 * 1000
-  export const MAX_AGE_MS = 30 * 60 * 1000
+  export const MAX_AGE_MS = 5 * 60 * 1000
   export const LIFETIME_MS = 12 * 60 * 60 * 1000
   export const WATCH_MS = 60 * 1000
   export const EXPIRED_EVENT = "server.viewer.expired"
@@ -44,6 +47,7 @@ export namespace Viewer {
 
   const marked = new WeakMap<Request, Session>()
   const expiry = new Map<string, number>()
+  const revoked = new Map<string, number>()
   const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
 
   const SOCKETS = [
@@ -65,8 +69,10 @@ export namespace Viewer {
     /^\/global\/sync-event$/i,
   ]
 
-  const SECRET_FIELD = /(^key|api_?key|access_?key|private_?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
-  const SECRET_MAPS = new Set(["headers", "environment", "env"])
+  const SECRET_FIELD =
+    /(^key|api[-_]?key|access[-_]?key|private[-_]?key|secret|token|password|passwd|authorization|credentials?|cookie)$/i
+  const SECRET_MAPS = /(headers|^environment|^env)$/i
+  const BOOT = crypto.randomUUID()
   const SETTINGS = /^\/(config|provider|global\/config|agent|mcp|lsp|formatter|command|skill|experimental\/tool)(\/|$)/i
 
   export function tracked(): string[] {
@@ -93,7 +99,7 @@ export namespace Viewer {
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, item]) => {
         if (SECRET_FIELD.test(key)) return []
-        return [[key, SECRET_MAPS.has(key) ? {} : scrub(item)]]
+        return [[key, SECRET_MAPS.test(key) ? {} : scrub(item)]]
       }),
     )
   }
@@ -178,7 +184,7 @@ export namespace Viewer {
 
   export function inside(directory: string, path: string | undefined): boolean {
     if (!path) return true
-    const target = Filesystem.resolve(resolvePath(decode(directory), decode(path)))
+    const target = Filesystem.resolve(resolvePath(decode(directory), path))
     return roots().some((root) => Filesystem.contains(root, target))
   }
 
@@ -186,8 +192,8 @@ export namespace Viewer {
 
   function secretRead(path: string, directory: string, file: string | undefined): boolean {
     if (!/^\/file\/content$/i.test(path) || !file) return false
-    const target = Filesystem.resolve(resolvePath(decode(directory), decode(file)))
-    return EnvFile.isSecretFile(decode(file)) || EnvFile.isSecretFile(target)
+    const target = Filesystem.resolve(resolvePath(decode(directory), file))
+    return EnvFile.isSecretFile(file) || EnvFile.isSecretFile(target)
   }
 
   function secretTool(state: unknown): boolean {
@@ -268,7 +274,7 @@ export namespace Viewer {
   }
 
   function sign(body: string, key: string): string {
-    return createHmac("sha256", key).update(body).digest("base64url")
+    return createHmac("sha256", `${key}:${BOOT}`).update(body).digest("base64url")
   }
 
   export function seal(info: Info, now = Date.now(), iat = now, sid: string = crypto.randomUUID()): string | undefined {
@@ -290,7 +296,7 @@ export namespace Viewer {
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return
     try {
       const parsed = Payload.safeParse(JSON.parse(Buffer.from(body, "base64url").toString()))
-      if (!parsed.success || parsed.data.exp <= now) return
+      if (!parsed.success || parsed.data.exp <= now || revoked.has(parsed.data.sid)) return
       return parsed.data
     } catch {
       return
@@ -354,6 +360,7 @@ export namespace Viewer {
 
   function prune(now: number) {
     for (const [sid, exp] of expiry) if (exp <= now) expiry.delete(sid)
+    for (const [sid, exp] of revoked) if (exp <= now) revoked.delete(sid)
     for (const [id, check] of checks) if (!check.pending && now - check.at > MAX_AGE_MS) checks.delete(id)
   }
 
@@ -367,7 +374,10 @@ export namespace Viewer {
     if (!session) return () => {}
     const timer = setInterval(() => {
       void (async () => {
-        const alive = Date.now() < (expiry.get(session.sid) ?? session.exp) && (await authorized(session.id))
+        const alive =
+          !revoked.has(session.sid) &&
+          Date.now() < (expiry.get(session.sid) ?? session.exp) &&
+          (await authorized(session.id))
         if (alive) return
         clearInterval(timer)
         log.info("viewer stream closed", { viewer: session.id })
@@ -440,9 +450,23 @@ export namespace Viewer {
     return text ? JSON.parse(text) : undefined
   }
 
+  function leave(c: Context): Response {
+    const session = open(getCookie(c, COOKIE))
+    if (session) {
+      prune(Date.now())
+      revoked.set(session.sid, session.iat + LIFETIME_MS)
+      expiry.delete(session.sid)
+    }
+    deleteCookie(c, COOKIE, { path: prefix() || "/" })
+    c.header("Cache-Control", "no-store")
+    if (c.req.header("sec-fetch-dest") !== "iframe") return c.body(null, 204)
+    return c.html(`<!doctype html><script>parent.postMessage({type:"${LEFT_EVENT}"},"*")</script>`)
+  }
+
   export function auth(): MiddlewareHandler {
     return async (c, next) => {
       if (c.req.method === "OPTIONS") return next()
+      if (c.req.method === "GET" && relative(c.req.path) === LEAVE_PATH) return leave(c)
 
       const ticket = c.req.query(QUERY)
       if (ticket !== undefined) return enter(c, ticket)
@@ -466,7 +490,10 @@ export namespace Viewer {
       marked.set(c.req.raw, session)
       HubActivity.untrack(c.req.raw)
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
-        const value = seal(session, Date.now(), session.iat, session.sid)
+        c.header("Cache-Control", "no-store")
+        const info = await verify(c.req.header(RENEW_HEADER) ?? "")
+        if (!info || info.id !== session.id) return c.json({ error: "readonly viewer expired" }, 403)
+        const value = seal(info, Date.now(), session.iat, session.sid)
         if (!value) return c.json({ error: "readonly viewer expired" }, 403)
         issue(c, value)
         return c.json({ ok: true })
