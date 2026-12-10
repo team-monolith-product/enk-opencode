@@ -496,6 +496,7 @@ export const dict = {
   "session.revertDock.collapse": "طي الرسائل التي تم التراجع عنها",
   "session.revertDock.expand": "توسيع الرسائل التي تم التراجع عنها",
   "session.revertDock.restore": "استعادة الرسالة",
+  "session.notice.sensitive": "لا تُدخل كلمات مرور حقيقية أو مفاتيح API أو معلومات شخصية في مطالباتك.",
   "session.new.title": "ابنِ أي شيء",
   "session.new.worktree.main": "الفرع الرئيسي",
   "session.new.worktree.mainWithBranch": "الفرع الرئيسي ({{branch}})",

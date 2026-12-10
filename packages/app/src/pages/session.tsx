@@ -1765,6 +1765,12 @@ export default function Page() {
   const SessionPanelBody = () => (
     <>
       <SessionTabs />
+      <p
+        data-component="session-sensitive-notice"
+        class="shrink-0 px-4 py-1.5 text-center text-12-regular text-text-weak break-keep"
+      >
+        {language.t("session.notice.sensitive")}
+      </p>
       <div class="flex-1 min-h-0 overflow-hidden">
         <Switch>
           <Match when={params.id}>
