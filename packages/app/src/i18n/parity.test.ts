@@ -31,6 +31,12 @@ describe("i18n parity", () => {
   })
 
 
+  test("sensitive information notice is written for the locales jitda serves", () => {
+    expect(ko["session.notice.sensitive"]).toBe("프롬프트에 실제 비밀번호·API 키·개인정보를 넣지 마세요.")
+    expect(ar["session.notice.sensitive"]).toBeDefined()
+    expect(ar["session.notice.sensitive"]).not.toBe(en["session.notice.sensitive"])
+  })
+
   test("non-English locales translate targeted unseen session keys", () => {
     for (const locale of locales) {
       for (const key of keys) {

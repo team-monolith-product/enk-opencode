@@ -758,6 +758,7 @@ export const dict = {
   "session.revertDock.collapse": "롤백된 메시지 접기",
   "session.revertDock.expand": "롤백된 메시지 펼치기",
   "session.revertDock.restore": "메시지 복원",
+  "session.notice.sensitive": "프롬프트에 실제 비밀번호·API 키·개인정보를 넣지 마세요.",
   "session.new.title": "무엇이든 만들기",
   "session.new.worktree.main": "메인 브랜치",
   "session.new.worktree.mainWithBranch": "메인 브랜치 ({{branch}})",
