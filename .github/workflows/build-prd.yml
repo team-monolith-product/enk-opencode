@@ -33,15 +33,25 @@ jobs:
           target: asset-export
           build-args: |
             OPENCODE_ASSET_BASE=${{ steps.base.outputs.value }}
+            OPENCODE_SOURCEMAP=1
           outputs: type=local,dest=./asset-out
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Upload source maps to Sentry
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: team-monolith
+          SENTRY_PROJECT: opencode-solid
+        run: |
+          npx --yes @sentry/cli@2.58.5 sourcemaps inject ./asset-out
+          npx --yes @sentry/cli@2.58.5 sourcemaps upload ./asset-out
       - name: Upload assets to S3
         run: |
           aws s3 sync ./asset-out/assets s3://enk-bucket-jitda-asset-prd/assets \
-            --cache-control "public,max-age=31536000,immutable"
+            --cache-control "public,max-age=31536000,immutable" --exclude "*.map"
           aws s3 sync ./asset-out s3://enk-bucket-jitda-asset-prd \
-            --exclude "assets/*" --cache-control "public,max-age=3600"
+            --exclude "assets/*" --exclude "*.map" --cache-control "public,max-age=3600"
 
   build:
     needs: assets

@@ -12,7 +12,9 @@ RUN bun install --frozen-lockfile --ignore-scripts
 RUN cd packages/preview-bridge && bun run build:preview-bridge
 
 ARG OPENCODE_ASSET_BASE
-ENV OPENCODE_CHANNEL=latest OPENCODE_VERSION=0.0.0-enk OPENCODE_ASSET_BASE=${OPENCODE_ASSET_BASE}
+ARG OPENCODE_SOURCEMAP
+ENV OPENCODE_CHANNEL=latest OPENCODE_VERSION=0.0.0-enk OPENCODE_ASSET_BASE=${OPENCODE_ASSET_BASE} \
+    OPENCODE_SOURCEMAP=${OPENCODE_SOURCEMAP}
 RUN cd packages/opencode && bun run build --single
 
 FROM scratch AS asset-export
