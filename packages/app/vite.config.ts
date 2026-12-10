@@ -22,7 +22,7 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
-    // sourcemap: true,
+    sourcemap: process.env.OPENCODE_SOURCEMAP ? "hidden" : false,
     rollupOptions: {
       output: {
         // 각 청크 최상단에 prepend 되어 renderBuiltUrl 런타임 표현식보다 먼저 정의된다.
