@@ -13,6 +13,7 @@ const pkgRoot = path.resolve(import.meta.dir, "../..")
 let rails: ReturnType<typeof Bun.serve>
 const seen: { authorization: string | null; body: unknown }[] = []
 const operators = new Set(["op"])
+let failing = false
 const iframe = { "sec-fetch-dest": "iframe" }
 const renewing = { "x-viewer-ticket": "good" }
 
@@ -22,11 +23,12 @@ beforeAll(() => {
     async fetch(req) {
       const body = (await req.json()) as { ticket?: string; user_id?: string }
       if (new URL(req.url).pathname.endsWith("/check")) {
-        if (body.user_id === "flaky") return Response.json({ errors: [] }, { status: 500 })
+        if (failing || body.user_id === "flaky") return Response.json({ errors: [] }, { status: 500 })
         if (!operators.has(body.user_id ?? "")) return Response.json({ errors: [] }, { status: 403 })
         return Response.json({ operator: true })
       }
       seen.push({ authorization: req.headers.get("authorization"), body })
+      if (body.ticket === "down") return Response.json({ errors: [] }, { status: 502 })
       if (body.ticket !== "good") return Response.json({ errors: [] }, { status: 403 })
       return Response.json({ viewer: { id: "op", name: "운영자" } })
     },
@@ -36,6 +38,7 @@ beforeAll(() => {
 })
 
 afterEach(() => {
+  failing = false
   operators.clear()
   operators.add("op")
 })
@@ -346,8 +349,86 @@ describe("Viewer.auth", () => {
     expect(Viewer.allowed("GET", "/global/event", false)).toBe(true)
   })
 
-  test("운영자 재확인이 오류로 실패하면 관전을 막는다", async () => {
-    expect(await Viewer.authorized("flaky", Date.now() + 10 * Viewer.CHECK_INTERVAL_MS)).toBe(false)
+  test("운영자 재확인이 오류면 쿠키를 남기고 503 으로 막았다가 복구되면 이어진다", async () => {
+    const cookie = `opencode-viewer-session=${Viewer.seal({ id: "flaky", name: "운영자" })}`
+    let closed = 0
+    const res = await app().request("/session", { headers: { cookie } })
+    expect(res.status).toBe(503)
+    expect(res.headers.get("set-cookie")).toBeNull()
+    expect(await Viewer.authorized("flaky")).toBeUndefined()
+
+    const { cookie: own } = await enter()
+    const watching = new Hono().use(Viewer.auth()).get("/event", (c) => {
+      const stop = Viewer.watch(c.req.raw, () => closed++, 10)
+      setTimeout(stop, 60)
+      return c.json({ ok: true })
+    })
+    await watching.request("/event", { headers: { cookie: own } })
+    failing = true
+    await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)
+    await Bun.sleep(40)
+    expect(closed).toBe(0)
+    const renew = await app().request(Viewer.RENEW_PATH, { headers: { cookie: own, "x-viewer-ticket": "down" } })
+    expect(renew.status).toBe(503)
+    expect(renew.headers.get("set-cookie")).toBeNull()
+
+    failing = false
+    expect(await Viewer.authorized("op", Date.now() + Viewer.CHECK_INTERVAL_MS + 1)).toBe(true)
+    expect((await app().request("/session", { headers: { cookie: own } })).status).toBe(200)
+  })
+
+  test("관전자는 팀 작업 폴더 자체만 기준 폴더로 고를 수 있다", async () => {
+    const { cookie } = await enter()
+    const root = Viewer.roots()[0]
+    const call = (dir: string) => app().request(`/path?directory=${encodeURIComponent(dir)}`, { headers: { cookie } })
+    expect((await call(root)).status).toBe(200)
+    expect((await call(root + "/")).status).toBe(200)
+    expect((await call(path.join(root, "src"))).status).toBe(403)
+    expect((await call(path.join(root, "does-not-exist"))).status).toBe(403)
+    const header = { cookie, "x-opencode-directory": encodeURIComponent(path.join(root, "src")) }
+    expect((await app().request("/path", { headers: header })).status).toBe(403)
+    expect(Viewer.selectable(undefined, undefined, "/tmp")).toBe(false)
+    expect(Viewer.selectable(undefined, undefined, root)).toBe(true)
+    expect(Viewer.selectable(root, "wrk_1")).toBe(false)
+  })
+
+  test("역슬래시·공백으로 시작하는 경로도 다른 호스트로 보내지 않는다", async () => {
+    for (const start of ["%5C", "%5C%5C", "%09%5C", "%20%5C"]) {
+      const res = await app().request(`/${start}evil.example/x?viewer_ticket=good`, { headers: iframe })
+      const target = new URL(res.headers.get("location")!, "https://opencode.example")
+      expect(target.host).toBe("opencode.example")
+    }
+  })
+
+  test("상위 폴더의 세션은 목록에 남기지 않는다", () => {
+    const root = Viewer.roots()[0]
+    const list = [
+      { id: "own", directory: root },
+      { id: "child", directory: path.join(root, "src") },
+      { id: "parent", directory: path.dirname(root) },
+    ]
+    expect((Viewer.within(list) as { id: string }[]).map((item) => item.id)).toEqual(["own", "child"])
+  })
+
+  test(".env 를 가리키는 링크를 읽은 도구 결과와 여러 줄 값의 diff 를 가린다", async () => {
+    const root = Viewer.roots()[0]
+    const secret = path.join(root, `.env.viewer-link-${Date.now()}`)
+    const alias = path.join(root, `.viewer-memo-${Date.now()}.txt`)
+    await fs.writeFile(secret, "KEY=value\n")
+    await fs.symlink(secret, alias)
+    try {
+      for (const filePath of [alias, path.basename(alias)]) {
+        const state = { input: { filePath }, output: "KEY=value", metadata: { preview: "KEY=value" } }
+        expect(JSON.stringify(Viewer.sanitize([{ type: "tool", state }]))).not.toContain("KEY=value")
+      }
+    } finally {
+      await fs.rm(alias, { force: true })
+      await fs.rm(secret, { force: true })
+    }
+    const after = 'PEM="-----BEGIN\n#abc\nSECRET=def\nend-of-key"\nNEXT=1\nstray'
+    const clean = JSON.stringify(Viewer.sanitize({ file: ".env", before: "", after }))
+    for (const leak of ["BEGIN", "abc", "def", "end-of-key", "stray", "SECRET"]) expect(clean).not.toContain(leak)
+    expect(clean).toContain("NEXT=")
   })
 
   test("관전 세션은 팀 작업 폴더 밖을 기준 폴더로 쓸 수 없다", async () => {

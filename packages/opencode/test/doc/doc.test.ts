@@ -4341,6 +4341,23 @@ describe("doc", () => {
       },
     })
 
+    // A spectator joining first leaves the stale vote alone: a later spectator still sees it open.
+    const watch = (events: Doc.SubmitEvent[]) =>
+      Doc.submitConnect({
+        sessionID: ids.session as never,
+        docID: ids.docID as never,
+        actorID: "act_viewer" as never,
+        observer: true,
+        peer: { send: (data) => events.push(JSON.parse(data) as Doc.SubmitEvent) },
+      })
+    const first = watch([])
+    await Bun.sleep(300)
+    const seen: Doc.SubmitEvent[] = []
+    const second = watch(seen)
+    expect(seen.find((e) => e.type === "created")?.state.submitID as string | undefined).toBe(ids.stop)
+    first()
+    second()
+
     // A WebSocket's open callback can run outside the request's instance context. The stale vote is then
     // closed from the session's own instance, a moment after the peer joined — and the peer is told.
     const events: Doc.SubmitEvent[] = []

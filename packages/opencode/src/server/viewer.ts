@@ -48,7 +48,7 @@ export namespace Viewer {
   const marked = new WeakMap<Request, Session>()
   const expiry = new Map<string, number>()
   const revoked = new Map<string, number>()
-  const checks = new Map<string, { ok: boolean; at: number; pending?: Promise<boolean> }>()
+  const checks = new Map<string, { ok: boolean | undefined; at: number; pending?: Promise<boolean | undefined> }>()
 
   const SOCKETS = [
     /^\/doc\/[^/]+\/connect$/i,
@@ -134,6 +134,13 @@ export namespace Viewer {
     return roots().some((root) => Filesystem.contains(root, dir))
   }
 
+  export function selectable(directory: string | undefined, workspace: string | undefined, fallback?: string): boolean {
+    if (workspace) return false
+    const value = directory || fallback
+    if (!value) return true
+    return roots().includes(Filesystem.resolve(directory ? decode(value) : value))
+  }
+
   function sessionDirectory(session: string): string | undefined {
     return Database.use((db) =>
       db
@@ -196,17 +203,32 @@ export namespace Viewer {
     return EnvFile.isSecretFile(file) || EnvFile.isSecretFile(target)
   }
 
-  function secretTool(state: unknown): boolean {
+  function secretLink(file: string, seen: Map<string, boolean>): boolean {
+    if (EnvFile.isSecretFile(file)) return true
+    const known = seen.get(file)
+    if (known !== undefined) return known
+    const linked = (isAbsolute(file) ? [file] : roots().map((root) => join(root, file))).some((path) => {
+      try {
+        return EnvFile.isSecretFile(Filesystem.resolve(path))
+      } catch {
+        return true
+      }
+    })
+    seen.set(file, linked)
+    return linked
+  }
+
+  function secretTool(state: unknown, seen: Map<string, boolean>): boolean {
     const input = (state as { input?: Record<string, unknown> } | undefined)?.input
     if (!input) return false
     const file = [input["filePath"], input["path"], input["file"]].find((item) => typeof item === "string")
-    if (typeof file === "string" && EnvFile.isSecretFile(file)) return true
+    if (typeof file === "string" && secretLink(file, seen)) return true
     const command = input["command"]
     return typeof command === "string" && /(^|[\s/'"])\.env(\.[\w-]+)?\b/.test(command)
   }
 
-  export function sanitize(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(sanitize)
+  export function sanitize(value: unknown, seen = new Map<string, boolean>()): unknown {
+    if (Array.isArray(value)) return value.map((item) => sanitize(item, seen))
     if (!value || typeof value !== "object") return value
     const item = value as Record<string, unknown>
     if (
@@ -214,15 +236,15 @@ export namespace Viewer {
       ("before" in item || "after" in item || "patch" in item) &&
       EnvFile.isSecretFile(item["file"])
     ) {
-      const before = EnvFile.mask(String(item["before"] ?? ""))
-      const after = EnvFile.mask(String(item["after"] ?? ""))
+      const before = EnvFile.mask(String(item["before"] ?? ""), true)
+      const after = EnvFile.mask(String(item["after"] ?? ""), true)
       return { ...item, before, after, patch: Snapshot.unifiedPatch(item["file"], before, after) }
     }
-    if (item["type"] === "tool" && secretTool(item["state"])) {
+    if (item["type"] === "tool" && secretTool(item["state"], seen)) {
       const state = item["state"] as Record<string, unknown>
       return { ...item, state: { ...state, output: SECRET_TEXT, metadata: {}, attachments: undefined } }
     }
-    return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, sanitize(child)]))
+    return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, sanitize(child, seen)]))
   }
 
   export function owned(path: string, query: (name: string) => string | undefined = () => undefined): boolean {
@@ -245,10 +267,15 @@ export namespace Viewer {
     if (!Array.isArray(value)) return value
     return value.filter((item) => {
       const entry = item as { directory?: unknown; worktree?: unknown } | null
-      return [entry?.directory, entry?.worktree].every(
-        (directory) => typeof directory !== "string" || visibleProject(directory),
-      )
+      return visibleEntry(entry?.directory, entry?.worktree)
     })
+  }
+
+  function visibleEntry(directory: unknown, worktree: unknown): boolean {
+    return (
+      (typeof directory !== "string" || scoped(directory, undefined)) &&
+      (typeof worktree !== "string" || visibleProject(worktree))
+    )
   }
 
   function visibleProject(directory: string): boolean {
@@ -264,9 +291,7 @@ export namespace Viewer {
     if (typeof directory === "string") return isAbsolute(decode(directory)) && scoped(directory, undefined)
     if (directory !== undefined) return false
     const properties = item?.payload?.properties
-    return [properties?.["directory"], properties?.["worktree"]].every(
-      (path) => typeof path !== "string" || visibleProject(path),
-    )
+    return visibleEntry(properties?.["directory"], properties?.["worktree"])
   }
 
   function secret(): string | undefined {
@@ -303,9 +328,9 @@ export namespace Viewer {
     }
   }
 
-  export async function verify(ticket: string): Promise<Info | undefined> {
+  export async function verify(ticket: string): Promise<Info | false | undefined> {
     const endpoint = Rails.endpoint(VERIFY_ROUTE)
-    if (!endpoint || !ticket) return
+    if (!endpoint || !ticket) return false
     try {
       const res = await fetch(endpoint.url, {
         method: "POST",
@@ -315,10 +340,10 @@ export namespace Viewer {
       })
       if (!res.ok) {
         log.warn("ticket rejected", { status: res.status })
-        return
+        return res.status >= 500 ? undefined : false
       }
       const parsed = z.object({ viewer: Info }).safeParse(await res.json())
-      return parsed.success ? parsed.data.viewer : undefined
+      return parsed.success ? parsed.data.viewer : false
     } catch (error) {
       log.error("ticket verify error", { error })
       return
@@ -345,16 +370,18 @@ export namespace Viewer {
     }
   }
 
-  export async function authorized(id: string, now = Date.now()): Promise<boolean> {
+  export async function authorized(id: string, now = Date.now()): Promise<boolean | undefined> {
     const cached = checks.get(id)
     if (cached && now - cached.at < CHECK_INTERVAL_MS) return cached.ok
     if (cached?.pending) return cached.pending
     const pending = recheck(id).then((result) => {
-      const ok = result ?? false
-      checks.set(id, { ok, at: result === undefined ? Date.now() - CHECK_INTERVAL_MS + RETRY_MS : Date.now() })
-      return ok
+      checks.set(id, {
+        ok: result,
+        at: result === undefined ? Date.now() - CHECK_INTERVAL_MS + RETRY_MS : Date.now(),
+      })
+      return result
     })
-    checks.set(id, { ok: cached?.ok ?? false, at: cached?.at ?? 0, pending })
+    checks.set(id, { ok: cached?.ok, at: cached?.at ?? 0, pending })
     return pending
   }
 
@@ -377,7 +404,7 @@ export namespace Viewer {
         const alive =
           !revoked.has(session.sid) &&
           Date.now() < (expiry.get(session.sid) ?? session.exp) &&
-          (await authorized(session.id))
+          (await authorized(session.id)) !== false
         if (alive) return
         clearInterval(timer)
         log.info("viewer stream closed", { viewer: session.id })
@@ -398,7 +425,7 @@ export namespace Viewer {
     const url = new URL(c.req.url)
     url.searchParams.delete(QUERY)
     if (readonly) url.searchParams.set("readonly", "true")
-    const path = "/" + relative(c.req.path).replace(/^\/+/, "")
+    const path = "/" + relative(c.req.path).replace(/^[/\\\s]+/, "")
     c.header("Cache-Control", "no-store")
     c.header("Referrer-Policy", "no-referrer")
     return c.redirect(`${prefix()}${path}${url.search}`)
@@ -433,6 +460,12 @@ export namespace Viewer {
     checks.set(info.id, { ok: true, at: Date.now() })
     log.info("viewer entered", { viewer: info.id })
     return strip(c, true)
+  }
+
+  function unavailable(c: Context): Response {
+    c.header("Cache-Control", "no-store")
+    c.header("Retry-After", String(RETRY_MS / 1000))
+    return c.json({ error: "readonly viewer check unavailable" }, 503)
   }
 
   function participantPage(c: Context): boolean {
@@ -478,7 +511,9 @@ export namespace Viewer {
       }
       const session = open(value)
       if (!session) return next()
-      if (!(await authorized(session.id))) {
+      const operator = await authorized(session.id)
+      if (operator === undefined) return unavailable(c)
+      if (!operator) {
         deleteCookie(c, COOKIE, { path: prefix() || "/" })
         return c.json({ error: "readonly viewer revoked" }, 403)
       }
@@ -492,6 +527,7 @@ export namespace Viewer {
       if (c.req.method === "GET" && relative(c.req.path) === RENEW_PATH) {
         c.header("Cache-Control", "no-store")
         const info = await verify(c.req.header(RENEW_HEADER) ?? "")
+        if (info === undefined) return unavailable(c)
         if (!info || info.id !== session.id) return c.json({ error: "readonly viewer expired" }, 403)
         const value = seal(info, Date.now(), session.iat, session.sid)
         if (!value) return c.json({ error: "readonly viewer expired" }, 403)
@@ -503,7 +539,7 @@ export namespace Viewer {
       const base = c.req.query("directory") || c.req.header("x-opencode-directory") || roots()[0]
       if (
         !allowed(c.req.method, path, upgrade) ||
-        !scoped(directory, workspace) ||
+        !selectable(directory, workspace, upgrade ? process.cwd() : undefined) ||
         !owned(path, (name) => c.req.query(name)) ||
         !inside(base, c.req.query("path")) ||
         secretRead(path, base, c.req.query("path"))

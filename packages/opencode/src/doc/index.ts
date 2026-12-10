@@ -1883,8 +1883,9 @@ export namespace Doc {
       // Before joining: a peer coming back after a restart must not be joined to a stop vote that has
       // nothing left to stop (and shown its dialog). Without an instance context (the socket opened outside
       // the request's), close it from the session's own instance instead — the peer is then told it closed.
-      if (bound()) closeStaleStops(input.sessionID)
-      else
+      // A spectator only watches, so it leaves this cleanup to the next participant.
+      if (!input.observer && bound()) closeStaleStops(input.sessionID)
+      if (!input.observer && !bound())
         inSession(input.sessionID, () => closeStaleStops(input.sessionID)).catch((err) =>
           Log.Default.warn("stale stop close", { err: String(err) }),
         )
