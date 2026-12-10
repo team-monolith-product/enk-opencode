@@ -22,14 +22,26 @@ export namespace EnvFile {
     return SECRET_NAME_RE.test(base) && base !== ".env.example"
   }
 
+  const MASK = "••••••••"
+  const QUOTE_END = { '"': /(?:^|[^\\])(?:\\\\)*"/, "'": /'/, "`": /`/ } as const
+
   // 키 이름은 유지하고 값만 마스킹한다(주석/빈 줄/무관 라인 보존). 뷰어에서 열려도 값이 새지 않게.
-  export function mask(content: string): string {
-    return content
-      .split("\n")
-      .map((line) => {
-        const match = LINE_RE.exec(line)
-        if (!match) return line
-        return `${match[1]}=••••••••`
+  // 따옴표로 여러 줄에 걸친 값은 닫힐 때까지 가린다. strict 면 키도 주석도 아닌 줄까지 가린다.
+  export function mask(content: string, strict = false): string {
+    const lines = content.split("\n")
+    let end = -1
+    return lines
+      .map((line, index) => {
+        if (index <= end) return MASK
+        const match = ENTRY_RE.exec(line.replace(/\r$/, ""))
+        if (!match) return strict && line.trim() && !line.trimStart().startsWith("#") ? MASK : line
+        const value = match[2].trimStart()
+        const quote = QUOTE_END[value[0] as keyof typeof QUOTE_END]
+        if (quote && !quote.test(value.slice(1))) {
+          const close = lines.findIndex((next, at) => at > index && quote.test(next))
+          if (close !== -1) end = close
+        }
+        return `${match[1]}=${MASK}`
       })
       .join("\n")
   }

@@ -40,6 +40,15 @@ describe("EnvFile.isSecretFile / mask", () => {
     expect(masked).toContain("OTHER=••••••••")
     expect(masked).toContain("not a key line")
   })
+
+  test("mask hides every line of a quoted multi-line value", () => {
+    const masked = EnvFile.mask('PEM="-----BEGIN\n#body\nINNER=x\nend \\" still\nlast"\nNEXT=1\nOPEN="broken\nrest')
+    for (const leak of ["BEGIN", "body", "INNER", "still", "last"]) expect(masked).not.toContain(leak)
+    expect(masked.split("\n")).toHaveLength(8)
+    expect(masked).toContain("NEXT=••••••••")
+    expect(masked).toContain("OPEN=••••••••")
+    expect(EnvFile.mask("A=1\nstray", true)).toBe("A=••••••••\n••••••••")
+  })
 })
 
 describe("EnvFile.value", () => {

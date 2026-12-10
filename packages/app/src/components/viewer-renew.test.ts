@@ -29,6 +29,11 @@ describe("renewViewer", () => {
     expect(await renewViewer("t", "https://opencode.example/user/team/")).toBe(false)
   })
 
+  test("서버 일시 오류(503)는 만료로 보지 않는다", async () => {
+    globalThis.fetch = mock(async () => new Response(null, { status: 503 })) as unknown as typeof fetch
+    expect(await renewViewer("t", "https://opencode.example/user/team/")).toBeUndefined()
+  })
+
   test("실패해도 던지지 않는다", async () => {
     globalThis.fetch = mock(async () => {
       throw new Error("offline")

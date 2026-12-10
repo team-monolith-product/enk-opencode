@@ -14,6 +14,7 @@ export async function renewViewer(ticket: string, base = document.baseURI): Prom
       redirect: "manual",
       headers: { "x-viewer-ticket": ticket },
     })
+    if (res.status >= 500) return undefined
     return res.ok
   } catch {
     return undefined
