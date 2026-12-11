@@ -313,14 +313,18 @@ export namespace Doc {
     loadUpdates(id)
   }
 
-  export const prompt = fn(SessionID.zod, (sessionID) => {
+  export const findPrompt = fn(SessionID.zod, (sessionID) => {
     const existing = Database.use((db) =>
       db.select().from(SessionPromptDocTable).where(eq(SessionPromptDocTable.session_id, sessionID)).get(),
     )
-    if (existing) {
-      ensureLoaded(existing.doc_id)
-      return { docID: existing.doc_id, sessionID }
-    }
+    if (!existing) return
+    ensureLoaded(existing.doc_id)
+    return { docID: existing.doc_id, sessionID }
+  })
+
+  export const prompt = fn(SessionID.zod, (sessionID) => {
+    const existing = findPrompt(sessionID)
+    if (existing) return existing
 
     const docID = DocID.ascending()
     Database.use((db) => {
@@ -1879,8 +1883,9 @@ export namespace Doc {
       // Before joining: a peer coming back after a restart must not be joined to a stop vote that has
       // nothing left to stop (and shown its dialog). Without an instance context (the socket opened outside
       // the request's), close it from the session's own instance instead — the peer is then told it closed.
-      if (bound()) closeStaleStops(input.sessionID)
-      else
+      // A spectator only watches, so it leaves this cleanup to the next participant.
+      if (!input.observer && bound()) closeStaleStops(input.sessionID)
+      if (!input.observer && !bound())
         inSession(input.sessionID, () => closeStaleStops(input.sessionID)).catch((err) =>
           Log.Default.warn("stale stop close", { err: String(err) }),
         )
@@ -1972,7 +1977,13 @@ export namespace Doc {
     .meta({ ref: "QuestionChannelEvent" })
   export type QuestionChannelEvent = z.infer<typeof QuestionChannelEvent>
 
-  type DraftPeer = { actorID: ActorID; send: (data: string) => void; close?: () => void; lastSeen: number }
+  type DraftPeer = {
+    actorID: ActorID
+    send: (data: string) => void
+    close?: () => void
+    lastSeen: number
+    observer?: boolean
+  }
   const drafts = new Map<string, QuestionDraft>()
   const presences = new Map<string, Map<ActorID, QuestionPresenceEntry>>()
   const draftPeers = new Map<string, Set<DraftPeer>>()
@@ -2086,7 +2097,7 @@ export namespace Doc {
       setTimeout(() => {
         draftLeaveTimers.delete(key)
         const set = draftPeers.get(requestID)
-        const online = set ? Array.from(set).some((peer) => peer.actorID === actorID) : false
+        const online = set ? Array.from(set).some((peer) => !peer.observer && peer.actorID === actorID) : false
         if (online) return
         dropPresence(requestID, actorID)
       }, LEAVE_GRACE),
@@ -2106,6 +2117,7 @@ export namespace Doc {
       requestID: z.string(),
       actorID: ActorID.zod,
       peer: z.custom<{ send: (data: string) => void; close?: () => void }>(),
+      observer: z.boolean().optional(),
     }),
     (input) => {
       Session.get(input.sessionID)
@@ -2114,12 +2126,13 @@ export namespace Doc {
         send: input.peer.send,
         close: input.peer.close,
         lastSeen: Date.now(),
+        observer: input.observer,
       }
       const set = draftPeers.get(input.requestID) ?? new Set<DraftPeer>()
       set.add(peer)
       draftPeers.set(input.requestID, set)
       heartbeatStart()
-      cancelDraftLeave(input.requestID, input.actorID)
+      if (!peer.observer) cancelDraftLeave(input.requestID, input.actorID)
       // Snapshot current draft + presence so a late joiner sees the in-progress shared answer.
       const draft = drafts.get(input.requestID)
       if (draft) peer.send(JSON.stringify({ type: "draft", draft } satisfies QuestionChannelEvent))
@@ -2127,7 +2140,7 @@ export namespace Doc {
       if (list.length) peer.send(JSON.stringify({ type: "presence", presence: list } satisfies QuestionChannelEvent))
       const stop = () => {
         set.delete(peer)
-        if (!Array.from(set).some((item) => item.actorID === peer.actorID))
+        if (!peer.observer && !Array.from(set).some((item) => !item.observer && item.actorID === peer.actorID))
           scheduleDraftLeave(input.requestID, peer.actorID)
         if (set.size === 0) draftPeers.delete(input.requestID)
         heartbeatStop()

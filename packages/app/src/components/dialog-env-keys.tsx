@@ -49,7 +49,6 @@ export function DialogEnvKeys() {
 
   const [rows, setRows] = createStore<Row[]>([])
   const [loadError, setLoadError] = createSignal(false)
-  // 관전자는 남의 키를 열어 볼 이유가 없다. 칩이 값 보기 겸 교체 진입점이라 칩 자체를 잠근다.
   const spectator = readonlyViewer()
   let uid = 0
 
@@ -200,7 +199,7 @@ export function DialogEnvKeys() {
   return (
     <Dialog
       title={language.t("envKeys.title")}
-      description={language.t("envKeys.description")}
+      description={language.t(spectator ? "envKeys.description.viewer" : "envKeys.description")}
       action={<span class="sr-only" />}
       transition
       fit
@@ -239,6 +238,7 @@ export function DialogEnvKeys() {
                     // For 콜백은 한 번만 돌아가므로, 분기는 JSX 안에서 store 필드를 읽어야 반응한다.
                     const status = () => envRowStatus(row)
                     const input = () => {
+                      if (spectator) return false
                       const s = status()
                       return s === "fresh" || s === "editing" || s === "needsValue"
                     }
@@ -380,19 +380,21 @@ export function DialogEnvKeys() {
                           </div>
                         </Show>
 
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="secondary"
-                          class="env-keys-action shrink-0"
-                          aria-label={language.t(row.drop ? "envKeys.aria.deleteUndo" : "envKeys.aria.delete", {
-                            name: row.name,
-                          })}
-                          onClick={() => toggleDrop(i())}
-                          disabled={saveMutation.isPending}
-                        >
-                          {row.drop ? language.t("envKeys.delete.undo") : language.t("envKeys.delete")}
-                        </Button>
+                        <Show when={!spectator}>
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="secondary"
+                            class="env-keys-action shrink-0"
+                            aria-label={language.t(row.drop ? "envKeys.aria.deleteUndo" : "envKeys.aria.delete", {
+                              name: row.name,
+                            })}
+                            onClick={() => toggleDrop(i())}
+                            disabled={saveMutation.isPending}
+                          >
+                            {row.drop ? language.t("envKeys.delete.undo") : language.t("envKeys.delete")}
+                          </Button>
+                        </Show>
                       </div>
                     )
                   }}
@@ -400,9 +402,11 @@ export function DialogEnvKeys() {
               </div>
             </Show>
 
-            <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={add} class="self-start">
-              {language.t("envKeys.add")}
-            </Button>
+            <Show when={!spectator}>
+              <Button type="button" size="small" variant="ghost" icon="plus-small" onClick={add} class="self-start">
+                {language.t("envKeys.add")}
+              </Button>
+            </Show>
           </Show>
         </div>
 
@@ -414,7 +418,7 @@ export function DialogEnvKeys() {
           </Show>
           <div class="flex-1" />
           <Show
-            when={!loadError()}
+            when={!loadError() && !spectator}
             fallback={
               <Button type="button" size="normal" variant="secondary" onClick={() => dialog.close()}>
                 {language.t("common.close")}

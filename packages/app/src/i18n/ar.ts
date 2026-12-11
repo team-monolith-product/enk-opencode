@@ -470,6 +470,7 @@ export const dict = {
   "session.review.noChanges": "لا توجد تغييرات",
   "session.review.noVcs": "لم يتم اكتشاف نظام التحكم في الإصدار Git، لن يتم عرض التغييرات",
   "session.review.noSnapshot": "تم تعطيل تتبع اللقطات في التكوين، لذا فإن تغييرات الجلسة غير متوفرة",
+  "session.files.viewerDenied": "لا يمكنك رؤية محتوى هذا الملف أثناء المشاهدة.",
   "session.files.selectToOpen": "اختر ملفًا لفتحه",
   "session.files.all": "كل الملفات",
   "session.files.addToContext": "إضافة ملف إلى المستند",

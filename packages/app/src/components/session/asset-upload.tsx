@@ -6,6 +6,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createSignal, Show } from "solid-js"
 import type { FileNode } from "@opencode-ai/sdk/v2"
 import { useFile } from "@/context/file"
+import { readonlyViewer } from "@/context/parent-params"
 import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import {
@@ -144,6 +145,10 @@ export function createAssetUpload(options?: { onDeleted?: (path?: string) => voi
     onDragOver: (event: DragEvent) => {
       if (!event.dataTransfer?.types.includes("Files")) return
       event.preventDefault()
+      if (readonlyViewer()) {
+        event.dataTransfer.dropEffect = "none"
+        return
+      }
       if (!uploading()) setDragging(true)
     },
     onDragLeave: (event: DragEvent) => {
@@ -158,7 +163,7 @@ export function createAssetUpload(options?: { onDeleted?: (path?: string) => voi
       event.preventDefault()
       event.stopPropagation()
       setDragging(false)
-      if (uploading()) return
+      if (readonlyViewer() || uploading()) return
       await run(await pickedFromDataTransfer(event.dataTransfer))
     },
   }

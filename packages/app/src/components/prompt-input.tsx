@@ -354,6 +354,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const ensure = async () => {
     if (params.id) return params.id
+    if (readonly) return undefined
     if (pending) return pending
     pending = sdk.client.session
       .create()
@@ -1466,7 +1467,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   }
 
   const { addAttachments, removeAttachment, handlePaste } = createPromptAttachments({
-    enabled: () => true,
+    enabled: () => !readonly,
     editor: () => editorRef,
     isDialogActive: () => !!dialog.active,
     setDraggingType: (type) => setStore("draggingType", type),

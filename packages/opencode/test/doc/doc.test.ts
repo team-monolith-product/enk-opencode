@@ -111,6 +111,28 @@ describe("doc", () => {
     })
   })
 
+  test("pull of an unknown subdoc does not change the shared doc", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      init: InstanceBootstrap,
+      fn: async () => {
+        await Project.fromDirectory(tmp.path)
+        const session = await Session.create({})
+        const { docID } = Doc.prompt(session.id)
+        const before = Doc.syncPull({ docID, guid: docID, state: new Uint8Array() })
+
+        Doc.syncPull({ docID, guid: "probe", state: new Uint8Array() })
+
+        const after = Doc.syncPull({ docID, guid: docID, state: new Uint8Array() })
+        expect(after?.data).toEqual(before?.data)
+        const remote = new Y.Doc({ guid: docID })
+        if (after) Y.applyUpdate(remote, after.data)
+        expect(Array.from(remote.getSubdocs()).map((doc) => doc.guid)).not.toContain("probe")
+      },
+    })
+  })
+
   test("page subdoc push registers root subdoc", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
@@ -3633,6 +3655,53 @@ describe("doc", () => {
     })
   })
 
+  test("a viewer joining with a participant's actorID does not keep that participant present", async () => {
+    await using tmp = await tmpdir()
+    await Instance.provide({
+      directory: tmp.path,
+      init: InstanceBootstrap,
+      fn: async () => {
+        await Project.fromDirectory(tmp.path)
+        const session = await Session.create({})
+        const alice = Doc.actorUpsert({ sessionID: session.id, name: "Alice" })
+        const requestID = "question_presence_viewer"
+        const stopA = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: alice.actorID,
+          peer: { send: () => {} },
+        })
+        Doc.questionPresenceSet({
+          sessionID: session.id,
+          requestID,
+          entry: { actorID: alice.actorID, name: "Alice", color: "#fff", qIndex: 0, selection: ["A"], customFocused: false },
+        })
+        const stopViewer = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: alice.actorID,
+          peer: { send: () => {} },
+          observer: true,
+        })
+        stopA()
+        await Bun.sleep(2_300)
+
+        const seen: Doc.QuestionChannelEvent[] = []
+        const stopB = Doc.questionDraftConnect({
+          sessionID: session.id,
+          requestID,
+          actorID: "actor_after" as never,
+          peer: { send: (data) => seen.push(JSON.parse(data) as Doc.QuestionChannelEvent) },
+        })
+        expect(seen.find((e) => e.type === "presence")?.presence ?? []).toEqual([])
+
+        stopViewer()
+        stopB()
+        Doc.questionDraftReset(requestID)
+      },
+    })
+  }, 10_000)
+
   test("stop vote routes through the doc submit socket and cancels on consensus", async () => {
     await using tmp = await tmpdir()
     await Instance.provide({
@@ -4271,6 +4340,23 @@ describe("doc", () => {
         await Instance.dispose()
       },
     })
+
+    // A spectator joining first leaves the stale vote alone: a later spectator still sees it open.
+    const watch = (events: Doc.SubmitEvent[]) =>
+      Doc.submitConnect({
+        sessionID: ids.session as never,
+        docID: ids.docID as never,
+        actorID: "act_viewer" as never,
+        observer: true,
+        peer: { send: (data) => events.push(JSON.parse(data) as Doc.SubmitEvent) },
+      })
+    const first = watch([])
+    await Bun.sleep(300)
+    const seen: Doc.SubmitEvent[] = []
+    const second = watch(seen)
+    expect(seen.find((e) => e.type === "created")?.state.submitID as string | undefined).toBe(ids.stop)
+    first()
+    second()
 
     // A WebSocket's open callback can run outside the request's instance context. The stale vote is then
     // closed from the session's own instance, a moment after the peer joined — and the peer is told.

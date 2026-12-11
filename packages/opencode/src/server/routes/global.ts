@@ -13,6 +13,7 @@ import { lazy } from "../../util/lazy"
 import { Config } from "../../config/config"
 import { errors } from "../error"
 import { HubActivity } from "../hub-activity"
+import { Viewer } from "../viewer"
 
 const log = Log.create({ service: "server" })
 
@@ -48,11 +49,16 @@ async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>
       if (done) return
       done = true
       clearInterval(heartbeat)
+      unwatch()
       unsub()
       q.push(null)
       log.info("global event disconnected")
     }
 
+    const unwatch = Viewer.watch(c.req.raw, () => {
+      q.push(JSON.stringify({ payload: { type: Viewer.EXPIRED_EVENT, properties: {} } }))
+      stop()
+    })
     const unsub = subscribe(q)
 
     stream.onAbort(stop)
@@ -124,9 +130,11 @@ export const GlobalRoutes = lazy(() =>
         c.header("X-Accel-Buffering", "no")
         c.header("X-Content-Type-Options", "nosniff")
 
+        const viewer = Viewer.is(c.req.raw)
         return streamEvents(c, (q) => {
           async function handler(event: any) {
-            q.push(JSON.stringify(event))
+            if (viewer && !Viewer.visible(event)) return
+            q.push(JSON.stringify(viewer ? Viewer.sanitize(event) : event))
           }
           GlobalBus.on("event", handler)
           return () => GlobalBus.off("event", handler)
@@ -197,7 +205,7 @@ export const GlobalRoutes = lazy(() =>
         },
       }),
       async (c) => {
-        return c.json(await Config.getGlobal())
+        return c.json(Viewer.redact(c.req.raw, await Config.getGlobal()))
       },
     )
     .patch(
