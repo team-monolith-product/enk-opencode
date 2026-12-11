@@ -643,7 +643,13 @@ function WaitingBody(props: {
       <SessionPreviewMascot size={52} />
       <div class="ds-waiting-head">
         <h2 class="ds-headline ds-headline--center">
-          {allOk() ? language.t("docSubmit.waiting.allAgreed") : language.t("docSubmit.waiting.pending")}
+          {language.t(
+            allOk()
+              ? "docSubmit.waiting.allAgreed"
+              : props.spectator
+                ? "docSubmit.waiting.spectator"
+                : "docSubmit.waiting.pending",
+          )}
         </h2>
         <p class="ds-waiting-sub">
           {sub()} · <span class="ds-nowrap">{language.t("docSubmit.countdown.autoReject", { sec: props.sec })}</span>

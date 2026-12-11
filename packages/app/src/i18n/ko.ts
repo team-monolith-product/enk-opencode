@@ -1200,6 +1200,7 @@ export const dict = {
   "docSubmit.actor.agreed": "동의함",
   "docSubmit.waiting.allAgreed": "모두 동의했어요. 진행할게요",
   "docSubmit.waiting.pending": "동의했어요. 팀원을 기다려요",
+  "docSubmit.waiting.spectator": "팀원들의 동의를 기다리고 있어요",
   "docSubmit.countdown.autoReject": "자동 거절까지 {{sec}}초",
   "docSubmit.failed.expired.title": "시간이 초과되었어요",
   "docSubmit.failed.expired.sub": "{{sec}}초 안에 모두 동의하지 않아 전송되지 않았어요. 다시 시도해 주세요.",
