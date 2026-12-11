@@ -195,7 +195,11 @@ export async function createPage(input: DocMountInput) {
       draft = await remote(direct, collection, input.sync.docID, page, input.readonly, query)
       draft =
         draft ?? collection.getDoc(page, { readonly: input.readonly, query }) ?? collection.createDoc({ id: page, query })
-      if (!draft.loaded) draft.load()
+      // createDoc() only hands out an editable view, so a viewer takes the readonly one of the same page.
+      if (input.readonly) draft = collection.getDoc(page, { readonly: true, query }) ?? draft
+      // `loaded` can already be true on a page this client just created, while the block observers only
+      // attach in load(). A participant gets there through initDoc(); a viewer opening an empty doc does not.
+      draft.load()
       await load(direct, page, draft.spaceDoc)
       if (!draft.root && !input.readonly) initDoc(draft)
       if (!input.readonly) baseline(draft)

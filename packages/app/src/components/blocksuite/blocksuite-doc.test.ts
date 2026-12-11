@@ -1,7 +1,9 @@
 import { ColorScheme } from "@blocksuite/affine-model"
+import { DocCollection } from "@blocksuite/store"
 import { afterEach, describe, expect, test } from "bun:test"
 import { parseKeybind } from "@/context/command"
 import { createPage } from "./blocksuite-doc"
+import { MSG_DOC, pack } from "./doc-sync-protocol"
 import { scheme } from "./theme"
 
 type Page = Awaited<ReturnType<typeof createPage>>
@@ -100,6 +102,60 @@ describe("createPage plain props", () => {
     next.editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
     expect(sent).toBe(1)
     host.remove()
+  })
+})
+
+describe("createPage readonly viewer", () => {
+  test("shows what the team writes even when it opened the doc while still empty", async () => {
+    const original = globalThis.WebSocket
+    const sockets: EventTarget[] = []
+    class Socket extends EventTarget {
+      static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
+      readyState = 1
+      constructor() {
+        super()
+        sockets.push(this)
+        queueMicrotask(() => this.dispatchEvent(new Event("open")))
+      }
+      send() {}
+      close() {}
+    }
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket
+    const host = document.createElement("div")
+    document.body.append(host)
+    try {
+      const viewer = await page({
+        theme: "light",
+        readonly: true,
+        sync: {
+          docID: "doc_test",
+          baseUrl: "http://localhost",
+          directory: "/tmp",
+          actorID: "act_viewer",
+          color: "#000000",
+          client: { doc: { sync: { pull: async () => ({ data: null }), push: async () => ({}) } } } as never,
+        },
+      })
+      await viewer.attach(host)
+      expect(viewer.editor.doc.root).toBeNull()
+      expect(viewer.editor.doc.readonly).toBe(true)
+
+      const member = await page({ theme: "light" })
+      const paragraph = member.editor.doc.getBlockById("prompt-paragraph")!
+      paragraph.text!.insert("팀이 쓴 글", 0)
+      const update = DocCollection.Y.encodeStateAsUpdate(member.editor.doc.spaceDoc)
+      const message = Object.assign(new Event("message"), { data: pack(MSG_DOC, "page", update).slice().buffer })
+      sockets.forEach((socket) => socket.dispatchEvent(message))
+
+      expect(viewer.editor.doc.root).not.toBeNull()
+      expect(viewer.plain()).toContain("팀이 쓴 글")
+      expect(viewer.editor.doc.readonly).toBe(true)
+    } finally {
+      globalThis.WebSocket = original
+      host.remove()
+    }
   })
 })
 
