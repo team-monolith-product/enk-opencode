@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, createSignal, on, onCleanup, Show } from "solid-js"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useLanguage } from "@/context/language"
+import { readonlyViewer } from "@/context/parent-params"
 import type { ImageQuota, ImageQuotaStatus } from "@opencode-ai/sdk/v2/client"
 import type { useSDK } from "@/context/sdk"
 
@@ -44,7 +45,7 @@ export function createImageGeneration(input: { sdk: ReturnType<typeof useSDK>; w
     request: () => status()?.enabled !== false && isOn(),
     Toggle: () => (
       <Show when={status()?.enabled}>
-        <ImageToggle enabled={isOn()} quota={status()?.quota} disabled={exhausted()} onToggle={toggle} />
+        <ImageToggle enabled={isOn()} quota={status()?.quota} disabled={exhausted() || readonlyViewer()} onToggle={toggle} />
       </Show>
     ),
   }

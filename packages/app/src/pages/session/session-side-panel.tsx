@@ -56,7 +56,7 @@ export function SessionSidePanel(props: {
   const { params, sessionKey, tabs, view } = useSessionLayout()
 
   const onContextAdd = createMemo(() => {
-    if (bridge.mode() !== "doc") return
+    if (bridge.mode() !== "doc" || readonlyViewer()) return
     return (path: string, type: "file" | "directory") => {
       bridge.addReference(path, type)
     }
