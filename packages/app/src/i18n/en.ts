@@ -88,6 +88,7 @@ export const dict = {
   "envRequest.save": "Save securely",
   "envKeys.title": "Manage integrations",
   "envKeys.description": "Enter, add and remove API keys here. Saving restarts the preview so the changes take effect.",
+  "envKeys.description.viewer": "You can see the registered names only. Values stay hidden.",
   "envKeys.empty.title": "No connections yet",
   "envKeys.empty": "Once the app starts using an external service, the names it needs show up here automatically.",
   "envKeys.field.key.label": "Name",
@@ -796,6 +797,7 @@ export const dict = {
 
   "session.files.selectToOpen": "Select a file to open",
   "session.files.all": "All files",
+  "session.files.viewerDenied": "You cannot see the contents of this file while viewing.",
   "session.files.addToContext": "Add file to document",
   "session.files.addFolderToContext": "Add folder to document",
   "session.files.empty": "No files",

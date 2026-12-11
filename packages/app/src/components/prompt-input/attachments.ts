@@ -221,7 +221,10 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
   }
 
   const handleGlobalDragOver = (event: DragEvent) => {
-    if (!input.enabled()) return
+    if (!input.enabled()) {
+      event.preventDefault()
+      return
+    }
     if (input.isDialogActive()) return
     if (ownedByDropZone(event)) return
 
@@ -245,7 +248,10 @@ export function createPromptAttachments(input: PromptAttachmentsInput) {
   }
 
   const handleGlobalDrop = async (event: DragEvent) => {
-    if (!input.enabled()) return
+    if (!input.enabled()) {
+      event.preventDefault()
+      return
+    }
     if (input.isDialogActive()) return
     if (ownedByDropZone(event)) return
 

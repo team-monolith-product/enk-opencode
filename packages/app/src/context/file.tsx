@@ -20,6 +20,7 @@ import {
   setFileContentBytes,
   touchFileContent,
 } from "./file/content-cache"
+import { viewerDenied } from "@/utils/viewer-guard"
 import { createFileViewCache } from "./file/view-cache"
 import { createFileTreeStore } from "./file/tree-store"
 import { invalidateFromWatcher } from "./file/watcher"
@@ -184,6 +185,10 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
         })
         .catch((e) => {
           if (scope() !== directory) return
+          if (viewerDenied(e)) {
+            setStore("file", file, { loading: false, error: language.t("session.files.viewerDenied") })
+            return
+          }
           setLoadError(file, errorMessage(e, language.t("error.chain.unknown")))
         })
         .finally(() => {
