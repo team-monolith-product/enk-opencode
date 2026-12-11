@@ -1294,6 +1294,7 @@ export const dict = {
   "docSubmit.actor.agreed": "Agreed",
   "docSubmit.waiting.allAgreed": "Everyone agreed. Proceeding",
   "docSubmit.waiting.pending": "You agreed. Waiting for the others",
+  "docSubmit.waiting.spectator": "Waiting for the team to agree",
   "docSubmit.countdown.autoReject": "{{sec}}s until auto-reject",
   "docSubmit.failed.expired.title": "Time ran out",
   "docSubmit.failed.expired.sub": "Not everyone agreed within {{sec}}s, so nothing was sent. Please try again.",
