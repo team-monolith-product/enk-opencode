@@ -6,13 +6,15 @@ export const AUTO_THUMBNAIL_WIDTH = 1200
 export const AUTO_THUMBNAIL_HEIGHT = 750
 const MAX_BYTES = 2 * 1024 * 1024
 
-export function thumbnailCrop(width: number, height: number) {
-  const ratio = AUTO_THUMBNAIL_WIDTH / AUTO_THUMBNAIL_HEIGHT
-  if (width / height > ratio) {
-    const w = Math.round(height * ratio)
-    return { x: Math.round((width - w) / 2), y: 0, width: w, height }
+export function thumbnailLayout(width: number, height: number) {
+  const W = AUTO_THUMBNAIL_WIDTH
+  const H = AUTO_THUMBNAIL_HEIGHT
+  if (width / height > W / H) {
+    const sw = Math.round(height * (W / H))
+    return { sx: Math.round((width - sw) / 2), sy: 0, sw, sh: height, dx: 0, dy: 0, dw: W, dh: H }
   }
-  return { x: 0, y: 0, width, height: Math.round(width / ratio) }
+  const dw = Math.round(width * (H / height))
+  return { sx: 0, sy: 0, sw: width, sh: height, dx: Math.round((W - dw) / 2), dy: 0, dw, dh: H }
 }
 
 export function createThumbnailScheduler(opts: {
@@ -70,16 +72,15 @@ async function shrink(dataUrl: string): Promise<{ type: "image/jpeg"; data: stri
   const img = new Image()
   img.src = dataUrl
   await img.decode()
-  const crop = thumbnailCrop(img.naturalWidth, img.naturalHeight)
-  if (crop.width < 1 || crop.height < 1) return
+  if (img.naturalWidth < 1 || img.naturalHeight < 1) return
+  const layout = thumbnailLayout(img.naturalWidth, img.naturalHeight)
   const canvas = document.createElement("canvas")
-  canvas.width = Math.min(AUTO_THUMBNAIL_WIDTH, crop.width)
-  canvas.height = Math.round(canvas.width * (AUTO_THUMBNAIL_HEIGHT / AUTO_THUMBNAIL_WIDTH))
+  canvas.width = AUTO_THUMBNAIL_WIDTH
+  canvas.height = AUTO_THUMBNAIL_HEIGHT
   const ctx = canvas.getContext("2d")
   if (!ctx) return
-  ctx.fillStyle = "#fff"
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(img, crop.x, crop.y, crop.width, crop.height, 0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, 0, 0, 1, 1, 0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, layout.sx, layout.sy, layout.sw, layout.sh, layout.dx, layout.dy, layout.dw, layout.dh)
   for (const quality of [0.82, 0.6]) {
     const data = canvas.toDataURL("image/jpeg", quality).split(",")[1] ?? ""
     if (data && (data.length * 3) / 4 <= MAX_BYTES) return { type: "image/jpeg", data }
