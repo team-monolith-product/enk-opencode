@@ -117,7 +117,9 @@
     "@blocksuite/global": "0.0.0-canary-20250316001624",
     "@blocksuite/sync": "0.0.0-canary-20250316001624",
     "@blocksuite/icons": "2.1.75",
-    "ghostty-web": "github:anomalyco/ghostty-web#4af877d52b523754f113b87084b69835b752fb2c"
+    "ghostty-web": "github:anomalyco/ghostty-web#4af877d52b523754f113b87084b69835b752fb2c",
+    "jiti": "2.6.1",
+    "yaml": "2.8.2"
   },
   "patchedDependencies": {
     "@blocksuite/blocks@0.0.0-canary-20250316001624": "patches/@blocksuite%2Fblocks@0.0.0-canary-20250316001624.patch",
