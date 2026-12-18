@@ -3,7 +3,7 @@ import {
   AUTO_THUMBNAIL_MIN_INTERVAL_MS,
   AUTO_THUMBNAIL_SETTLE_MS,
   createThumbnailScheduler,
-  thumbnailCrop,
+  thumbnailLayout,
 } from "./auto-thumbnail"
 
 function harness(state: { ready: boolean; visible: boolean }) {
@@ -41,13 +41,35 @@ function harness(state: { ready: boolean; visible: boolean }) {
   return { scheduler, advance, runs: () => runs }
 }
 
-describe("thumbnailCrop", () => {
-  test("keeps the top of a tall screen", () => {
-    expect(thumbnailCrop(800, 1200)).toEqual({ x: 0, y: 0, width: 800, height: 500 })
+describe("thumbnailLayout", () => {
+  test("fits a tall preview whole and centers it", () => {
+    expect(thumbnailLayout(1030, 1900)).toEqual({
+      sx: 0,
+      sy: 0,
+      sw: 1030,
+      sh: 1900,
+      dx: 397,
+      dy: 0,
+      dw: 407,
+      dh: 750,
+    })
   })
 
-  test("centers a wide screen", () => {
-    expect(thumbnailCrop(2000, 750)).toEqual({ x: 400, y: 0, width: 1200, height: 750 })
+  test("crops the sides of a wide preview", () => {
+    expect(thumbnailLayout(2000, 750)).toEqual({
+      sx: 400,
+      sy: 0,
+      sw: 1200,
+      sh: 750,
+      dx: 0,
+      dy: 0,
+      dw: 1200,
+      dh: 750,
+    })
+  })
+
+  test("fills a 16:10 preview exactly", () => {
+    expect(thumbnailLayout(1600, 1000)).toEqual({ sx: 0, sy: 0, sw: 1600, sh: 1000, dx: 0, dy: 0, dw: 1200, dh: 750 })
   })
 })
 
