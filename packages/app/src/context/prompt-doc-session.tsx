@@ -8,6 +8,7 @@ import {
   type Accessor,
   type ParentProps,
 } from "solid-js"
+import { localAgent } from "@/constants/local"
 import { createStore } from "solid-js/store"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -119,7 +120,7 @@ export function createPromptDocSession(): PromptDocSession {
   const submitConfig = () => settings.keybinds.get("prompt.submit") ?? env.promptSubmitKey()
   const stopConfig = () => settings.keybinds.get("prompt.stop") ?? "escape"
 
-  const [mode, setMode] = createSignal<PromptMode>("doc")
+  const [mode, setMode] = createSignal<PromptMode>(localAgent ? "normal" : "doc")
   const handlers: { submit?: () => void; abort?: () => void | Promise<void> } = {}
 
   const status = createMemo(() => sync.data.session_status[params.id ?? ""] ?? { type: "idle" as const })

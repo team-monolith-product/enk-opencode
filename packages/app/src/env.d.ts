@@ -3,6 +3,7 @@ import "solid-js"
 interface ImportMetaEnv {
   readonly VITE_OPENCODE_SERVER_HOST: string
   readonly VITE_OPENCODE_SERVER_PORT: string
+  readonly VITE_JITDA_LOCAL?: string
   /**
    * @example VITE_MODEL_PIN=anthropic/claude-opus-4.1
    */

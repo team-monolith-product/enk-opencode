@@ -82,6 +82,7 @@ import { PromptDragOverlay } from "./prompt-input/drag-overlay"
 import { promptPlaceholder } from "./prompt-input/placeholder"
 import { promptFromDocMarkdown } from "@/components/prompt-input/prompt-plain"
 import { PromptDocShell } from "./prompt-input/doc-shell"
+import { localAgent } from "@/constants/local"
 import { MAX_PROMPT_DOC_CHARS } from "@/constants/prompt"
 import {
   addAttachmentUsage,
@@ -140,7 +141,7 @@ const EXAMPLES = [
 const promptTriggersOff = import.meta.env.VITE_DISABLE_PROMPT_TRIGGERS === "true"
 const permissionsOff = import.meta.env.VITE_DISABLE_PROMPT_PERMISSIONS === "true"
 const footerOff = import.meta.env.VITE_DISABLE_PROMPT_FOOTER === "true"
-const wysiwygOnly = import.meta.env.VITE_DISABLE_WYSIWYG_ONLY === "true"
+const wysiwygOnly = import.meta.env.VITE_DISABLE_WYSIWYG_ONLY === "true" || localAgent
 
 const canvasMode = (mode: PromptMode) => mode === "doc"
 const DOC_MIN = 150
