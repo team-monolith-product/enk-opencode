@@ -17,6 +17,7 @@ import {
   getDevServerLogs,
   getDevServerStatus,
   restartDevServer,
+  uploadAutoThumbnail,
   type DevServerLogsResult,
   type DevServerStatusResult,
 } from "@/utils/server"
@@ -389,9 +390,16 @@ export function createSessionPreview() {
     }
   }
 
+  const uploadThumbnail = async (image: { type: string; data: string }) => {
+    const conn = server.current
+    if (!conn || previewOverride) return
+    await uploadAutoThumbnail({ server: conn.http, directory: sdk.directory, fetch: platform.fetch, image })
+  }
+
   return {
     previewUrl,
     previewReady,
+    uploadThumbnail,
     previewStatus,
     previewLogs,
     previewSrc,

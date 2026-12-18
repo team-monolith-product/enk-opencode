@@ -36,6 +36,7 @@ import { FileTabContent } from "@/pages/session/file-tabs"
 import { createOpenSessionFileTab, createSessionTabs, getTabReorderIndex, type Sizing } from "@/pages/session/helpers"
 import { setSessionHandoff } from "@/pages/session/handoff"
 import { SessionPreviewPanel, SessionBrowserChrome, createSessionPreview } from "@/pages/session/session-preview-panel"
+import { createAutoThumbnail } from "@/pages/session/auto-thumbnail"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
 export function SessionSidePanel(props: {
@@ -199,6 +200,12 @@ export function SessionSidePanel(props: {
   // 조건에서 뺀다(재연결 순간 깜빡임 방지, capture() 의 2.5초 대기가 흡수).
   createEffect(() => {
     previewBridge.setCanCapture(!!preview.previewUrl() && preview.previewReady() && reviewOpen())
+  })
+  createAutoThumbnail({
+    src: preview.previewSrc,
+    ready: () => previewBridge.canCapture() && preview.bridge.connected(),
+    capture: previewBridge.capture,
+    upload: preview.uploadThumbnail,
   })
   // 주소창 입력: 파일 탭이 활성이면 파일 경로를 읽기 전용 표시, 아니면(미리보기) host 고정 + 경로 편집 가능.
   const browserAddress = createMemo(() => {

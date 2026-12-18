@@ -63,6 +63,17 @@ export function getDevServerStatus(opts: {
     .then((res) => res.data as DevServerStatusResult)
 }
 
+export function uploadAutoThumbnail(opts: {
+  server: ServerConnection.HttpBase
+  directory: string
+  fetch?: typeof fetch
+  image: { type: string; data: string }
+}): Promise<{ state: "uploaded" | "unavailable" }> {
+  return devServerClient(opts)
+    .put({ url: "/enk/auto-thumbnail", body: opts.image, headers: { "Content-Type": "application/json" } })
+    .then((res) => res.data as { state: "uploaded" | "unavailable" })
+}
+
 export type DevServerRestartResult = {
   status: "already_running" | "started" | "failed" | "no_command" | "already_starting"
   url?: string
