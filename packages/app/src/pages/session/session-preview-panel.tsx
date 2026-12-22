@@ -372,11 +372,17 @@ export function createSessionPreview() {
     else reload()
   }
   // 새로고침 — iframe 컨텐츠에 진짜 리로드 명령. 미연결이면 src 재탐색으로 폴백.
+  const [hardReloads, setHardReloads] = createSignal(0)
+  const previewRevision = () => {
+    const src = previewSrc()
+    return src && `${src}#${hardReloads()}`
+  }
   const hardReload = () => {
     clearClientErrors()
     const child = bridge.child()
-    if (child) void child.reload()
-    else reload()
+    if (!child) return reload()
+    void child.reload()
+    setHardReloads((n) => n + 1)
   }
   // 베이스 호스트는 고정 — 입력된 경로를 previewUrl 기준으로 해석해 자식을 이동시킨다.
   const navigatePath = (p: string) => {
@@ -403,6 +409,7 @@ export function createSessionPreview() {
     previewStatus,
     previewLogs,
     previewSrc,
+    previewRevision,
     reload,
     recheck: () => recheck(),
     restart,

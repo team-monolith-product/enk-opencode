@@ -95,7 +95,7 @@ async function shrink(dataUrl: string): Promise<{ type: "image/jpeg"; data: stri
 }
 
 export function createAutoThumbnail(opts: {
-  src: () => string | undefined
+  revision: () => string | undefined
   ready: () => boolean
   capture: () => Promise<string | undefined>
   upload: (image: { type: "image/jpeg"; data: string }) => Promise<unknown>
@@ -116,7 +116,7 @@ export function createAutoThumbnail(opts: {
   const onVisible = () => document.visibilityState === "visible" && scheduler.poke()
   document.addEventListener("visibilitychange", onVisible)
 
-  createEffect(on(opts.src, (src) => src && scheduler.changed(), { defer: false }))
+  createEffect(on(opts.revision, (revision) => revision && scheduler.changed()))
   createEffect(on(opts.ready, (ready) => ready && scheduler.poke()))
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisible)

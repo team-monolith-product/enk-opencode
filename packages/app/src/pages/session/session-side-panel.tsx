@@ -201,7 +201,7 @@ export function SessionSidePanel(props: {
     previewBridge.setCanCapture(!!preview.previewUrl() && preview.previewReady() && reviewOpen())
   })
   createAutoThumbnail({
-    src: preview.previewSrc,
+    revision: preview.previewRevision,
     ready: () => previewBridge.canCapture() && preview.bridge.connected(),
     capture: previewBridge.capture,
     upload: preview.uploadThumbnail,
