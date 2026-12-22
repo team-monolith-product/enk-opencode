@@ -6,15 +6,18 @@ import {
   thumbnailLayout,
 } from "./auto-thumbnail"
 
-function harness(state: { ready: boolean; visible: boolean }) {
+function harness(state: { ready: boolean; visible: boolean; ok?: boolean; slow?: boolean }) {
   let clock = 0
   const timers: { at: number; fn: () => void }[] = []
   let runs = 0
+  let release: () => void = () => {}
   const scheduler = createThumbnailScheduler({
     ready: () => state.ready,
     visible: () => state.visible,
     run: async () => {
       runs++
+      if (state.slow) await new Promise<void>((resolve) => (release = resolve))
+      return state.ok ?? true
     },
     now: () => clock,
     setTimer: (fn, ms) => {
@@ -38,7 +41,7 @@ function harness(state: { ready: boolean; visible: boolean }) {
       await Promise.resolve()
     }
   }
-  return { scheduler, advance, runs: () => runs }
+  return { scheduler, advance, runs: () => runs, release: () => release(), pending: () => timers.length }
 }
 
 describe("thumbnailLayout", () => {
@@ -115,14 +118,56 @@ describe("createThumbnailScheduler", () => {
     expect(h.runs()).toBe(1)
   })
 
-  test("waits while the tab is hidden", async () => {
+  test("waits while the tab is hidden and captures once it is shown", async () => {
     const state = { ready: true, visible: false }
     const h = harness(state)
     h.scheduler.changed()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS * 3)
     expect(h.runs()).toBe(0)
     state.visible = true
+    h.scheduler.poke()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    expect(h.runs()).toBe(1)
+  })
+
+  test("retries after the minimum interval when a capture fails", async () => {
+    const state = { ready: true, visible: true, ok: false }
+    const h = harness(state)
+    h.scheduler.changed()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    expect(h.runs()).toBe(1)
+    state.ok = true
+    await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS)
+    expect(h.runs()).toBe(2)
+    await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS * 2)
+    expect(h.runs()).toBe(2)
+  })
+
+  test("keeps a change that arrives during a capture", async () => {
+    const state = { ready: true, visible: true, slow: true }
+    const h = harness(state)
+    h.scheduler.changed()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    expect(h.runs()).toBe(1)
+    h.scheduler.changed()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    state.slow = false
+    h.release()
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS)
+    expect(h.runs()).toBe(2)
+  })
+
+  test("stops retrying once disposed during a failing capture", async () => {
+    const state = { ready: true, visible: true, ok: false, slow: true }
+    const h = harness(state)
+    h.scheduler.changed()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    h.scheduler.dispose()
+    h.release()
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    expect(h.pending()).toBe(0)
+    await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS * 3)
     expect(h.runs()).toBe(1)
   })
 })
