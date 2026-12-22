@@ -55,7 +55,8 @@ export function createThumbnailScheduler(opts: {
   const now = opts.now ?? Date.now
   const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = opts.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
-  let dirty = true
+  let dirty = false
+  let awaiting = false
   let last = -Infinity
   let running = false
   let disposed = false
@@ -87,7 +88,12 @@ export function createThumbnailScheduler(opts: {
   }
 
   return {
-    changed() {
+    requested() {
+      awaiting = true
+    },
+    loaded() {
+      if (!awaiting) return
+      awaiting = false
       dirty = true
       schedule(AUTO_THUMBNAIL_SETTLE_MS)
     },
@@ -124,6 +130,7 @@ async function shrink(dataUrl: string): Promise<{ type: "image/jpeg"; data: stri
 
 export function createAutoThumbnail(opts: {
   revision: () => string | undefined
+  loads: () => number
   ready: () => boolean
   capture: () => Promise<string | undefined>
   upload: (image: { type: "image/jpeg"; data: string }) => Promise<unknown>
@@ -144,7 +151,8 @@ export function createAutoThumbnail(opts: {
   const onVisible = () => document.visibilityState === "visible" && scheduler.poke()
   document.addEventListener("visibilitychange", onVisible)
 
-  createEffect(on(opts.revision, (revision) => revision && scheduler.changed()))
+  createEffect(on(opts.revision, (revision) => revision && scheduler.requested()))
+  createEffect(on(opts.loads, (loads) => loads > 0 && scheduler.loaded()))
   createEffect(on(opts.ready, (ready) => ready && scheduler.poke()))
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisible)

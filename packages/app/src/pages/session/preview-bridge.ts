@@ -21,6 +21,7 @@ const MAX_LOG = 200
  */
 export function createPreviewBridge(opts: { origin: () => string | undefined }) {
   const [connected, setConnected] = createSignal(false)
+  const [loads, setLoads] = createSignal(0)
   // penpal 의 RemoteProxy — 각 메서드는 Promise 를 반환한다(예: await child()!.reload()).
   const [child, setChild] = createSignal<RemoteProxy<ChildMethods> | undefined>()
   const [consoles, setConsoles] = createSignal<ConsoleEntry[]>([])
@@ -101,6 +102,7 @@ export function createPreviewBridge(opts: { origin: () => string | undefined }) 
       return teardown()
     }
     const onLoad = () => {
+      setLoads((n) => n + 1)
       clearTimeout(pingTimer)
       const current = connection
       if (!current) return linkConnection(iframe)
@@ -133,7 +135,7 @@ export function createPreviewBridge(opts: { origin: () => string | undefined }) 
     setErrors([])
   }
 
-  return { attach, connected, child, consoles, errors, picked, location, clearLogs }
+  return { attach, connected, loads, child, consoles, errors, picked, location, clearLogs }
 }
 
 export type PreviewBridge = ReturnType<typeof createPreviewBridge>

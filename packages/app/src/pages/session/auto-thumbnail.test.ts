@@ -42,7 +42,11 @@ function harness(state: { ready: boolean; visible: boolean; ok?: boolean; slow?:
       await Promise.resolve()
     }
   }
-  return { scheduler, advance, runs: () => runs, release: () => release(), pending: () => timers.length }
+  const change = () => {
+    scheduler.requested()
+    scheduler.loaded()
+  }
+  return { scheduler, change, advance, runs: () => runs, release: () => release(), pending: () => timers.length }
 }
 
 describe("thumbnailCrop", () => {
@@ -101,7 +105,7 @@ describe("firstContentRow", () => {
 describe("createThumbnailScheduler", () => {
   test("captures once the preview settles", async () => {
     const h = harness({ ready: true, visible: true })
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS - 1)
     expect(h.runs()).toBe(0)
     await h.advance(1)
@@ -110,9 +114,9 @@ describe("createThumbnailScheduler", () => {
 
   test("waits for the minimum interval between captures", async () => {
     const h = harness({ ready: true, visible: true })
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     expect(h.runs()).toBe(1)
     await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS)
@@ -121,7 +125,7 @@ describe("createThumbnailScheduler", () => {
 
   test("does not capture again without a change", async () => {
     const h = harness({ ready: true, visible: true })
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     h.scheduler.poke()
     await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS * 2)
@@ -131,7 +135,7 @@ describe("createThumbnailScheduler", () => {
   test("captures when the preview becomes ready later", async () => {
     const state = { ready: false, visible: true }
     const h = harness(state)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     expect(h.runs()).toBe(0)
     state.ready = true
@@ -143,7 +147,7 @@ describe("createThumbnailScheduler", () => {
   test("waits while the tab is hidden and captures once it is shown", async () => {
     const state = { ready: true, visible: false }
     const h = harness(state)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS * 3)
     expect(h.runs()).toBe(0)
     state.visible = true
@@ -155,7 +159,7 @@ describe("createThumbnailScheduler", () => {
   test("retries after the minimum interval when a capture fails", async () => {
     const state = { ready: true, visible: true, ok: false }
     const h = harness(state)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     expect(h.runs()).toBe(1)
     state.ok = true
@@ -168,10 +172,10 @@ describe("createThumbnailScheduler", () => {
   test("keeps a change that arrives during a capture", async () => {
     const state = { ready: true, visible: true, slow: true }
     const h = harness(state)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     expect(h.runs()).toBe(1)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     state.slow = false
     h.release()
@@ -183,13 +187,33 @@ describe("createThumbnailScheduler", () => {
   test("stops retrying once disposed during a failing capture", async () => {
     const state = { ready: true, visible: true, ok: false, slow: true }
     const h = harness(state)
-    h.scheduler.changed()
+    h.change()
     await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
     h.scheduler.dispose()
     h.release()
     for (let i = 0; i < 5; i++) await Promise.resolve()
     expect(h.pending()).toBe(0)
     await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS * 3)
+    expect(h.runs()).toBe(1)
+  })
+
+  test("waits for the refreshed page to load instead of capturing the old one", async () => {
+    const h = harness({ ready: true, visible: true })
+    h.scheduler.requested()
+    h.scheduler.poke()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS * 5)
+    expect(h.runs()).toBe(0)
+    h.scheduler.loaded()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    expect(h.runs()).toBe(1)
+  })
+
+  test("ignores loads caused by moving around inside the app", async () => {
+    const h = harness({ ready: true, visible: true })
+    h.change()
+    await h.advance(AUTO_THUMBNAIL_SETTLE_MS)
+    h.scheduler.loaded()
+    await h.advance(AUTO_THUMBNAIL_MIN_INTERVAL_MS * 2)
     expect(h.runs()).toBe(1)
   })
 })
