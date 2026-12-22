@@ -203,6 +203,7 @@ export function SessionSidePanel(props: {
   })
   createAutoThumbnail({
     revision: preview.previewRevision,
+    loads: preview.bridge.loads,
     ready: () => previewBridge.canCapture() && preview.bridge.connected(),
     capture: previewBridge.capture,
     upload: preview.uploadThumbnail,
