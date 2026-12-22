@@ -20,7 +20,7 @@ export function thumbnailLayout(width: number, height: number) {
 export function createThumbnailScheduler(opts: {
   ready: () => boolean
   visible: () => boolean
-  run: () => Promise<void>
+  run: () => Promise<boolean>
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
@@ -31,9 +31,11 @@ export function createThumbnailScheduler(opts: {
   let dirty = true
   let last = -Infinity
   let running = false
+  let disposed = false
   let timer: unknown
 
   const schedule = (ms: number) => {
+    if (disposed) return
     if (timer !== undefined) clearTimer(timer)
     timer = setTimer(() => {
       timer = undefined
@@ -42,15 +44,19 @@ export function createThumbnailScheduler(opts: {
   }
 
   const tick = async () => {
-    if (!dirty || running || !opts.ready()) return
-    if (!opts.visible()) return schedule(AUTO_THUMBNAIL_SETTLE_MS)
+    if (disposed || !dirty || !opts.ready() || !opts.visible()) return
+    if (running) return schedule(AUTO_THUMBNAIL_SETTLE_MS)
     const wait = last + AUTO_THUMBNAIL_MIN_INTERVAL_MS - now()
     if (wait > 0) return schedule(wait)
     dirty = false
     last = now()
     running = true
-    await opts.run().catch(() => {})
+    const ok = await opts.run().catch(() => false)
     running = false
+    if (!ok) {
+      dirty = true
+      schedule(AUTO_THUMBNAIL_MIN_INTERVAL_MS)
+    }
   }
 
   return {
@@ -62,6 +68,7 @@ export function createThumbnailScheduler(opts: {
       schedule(AUTO_THUMBNAIL_SETTLE_MS)
     },
     dispose() {
+      disposed = true
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
     },
@@ -98,13 +105,21 @@ export function createAutoThumbnail(opts: {
     visible: () => document.visibilityState === "visible",
     run: async () => {
       const shot = await opts.capture()
-      if (!shot) return
+      if (!shot) return false
       const image = await shrink(shot)
-      if (image) await opts.upload(image)
+      if (!image) return false
+      await opts.upload(image)
+      return true
     },
   })
 
+  const onVisible = () => document.visibilityState === "visible" && scheduler.poke()
+  document.addEventListener("visibilitychange", onVisible)
+
   createEffect(on(opts.src, (src) => src && scheduler.changed(), { defer: false }))
   createEffect(on(opts.ready, (ready) => ready && scheduler.poke()))
-  onCleanup(() => scheduler.dispose())
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", onVisible)
+    scheduler.dispose()
+  })
 }
