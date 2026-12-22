@@ -5,16 +5,43 @@ export const AUTO_THUMBNAIL_MIN_INTERVAL_MS = 3 * 60_000
 export const AUTO_THUMBNAIL_WIDTH = 1200
 export const AUTO_THUMBNAIL_HEIGHT = 750
 const MAX_BYTES = 2 * 1024 * 1024
+const CONTENT_PADDING = 0.15
+const CONTENT_CONTRAST = 24
+const SCAN_WIDTH = 300
 
-export function thumbnailLayout(width: number, height: number) {
-  const W = AUTO_THUMBNAIL_WIDTH
-  const H = AUTO_THUMBNAIL_HEIGHT
-  if (width / height > W / H) {
-    const sw = Math.round(height * (W / H))
-    return { sx: Math.round((width - sw) / 2), sy: 0, sw, sh: height, dx: 0, dy: 0, dw: W, dh: H }
+export function thumbnailCrop(width: number, height: number, contentTop: number) {
+  const ratio = AUTO_THUMBNAIL_WIDTH / AUTO_THUMBNAIL_HEIGHT
+  if (width / height > ratio) {
+    const sw = Math.round(height * ratio)
+    return { sx: Math.round((width - sw) / 2), sy: 0, sw, sh: height }
   }
-  const dw = Math.round(width * (H / height))
-  return { sx: 0, sy: 0, sw: width, sh: height, dx: Math.round((W - dw) / 2), dy: 0, dw, dh: H }
+  const sh = Math.round(width / ratio)
+  const top = Math.round(contentTop - sh * CONTENT_PADDING)
+  return { sx: 0, sy: Math.min(Math.max(top, 0), height - sh), sw: width, sh }
+}
+
+export function firstContentRow(data: Uint8ClampedArray, width: number, height: number) {
+  for (let y = 0; y < height; y++) {
+    const start = y * width * 4
+    for (let i = start; i < start + width * 4; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        if (Math.abs(data[i + c]! - data[start + c]!) > CONTENT_CONTRAST) return y
+      }
+    }
+  }
+  return 0
+}
+
+function contentTop(img: HTMLImageElement) {
+  const scale = Math.min(1, SCAN_WIDTH / img.naturalWidth)
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+  const ctx = canvas.getContext("2d")
+  if (!ctx) return 0
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  return firstContentRow(data, canvas.width, canvas.height) / scale
 }
 
 export function createThumbnailScheduler(opts: {
@@ -80,14 +107,15 @@ async function shrink(dataUrl: string): Promise<{ type: "image/jpeg"; data: stri
   img.src = dataUrl
   await img.decode()
   if (img.naturalWidth < 1 || img.naturalHeight < 1) return
-  const layout = thumbnailLayout(img.naturalWidth, img.naturalHeight)
+  const crop = thumbnailCrop(img.naturalWidth, img.naturalHeight, contentTop(img))
   const canvas = document.createElement("canvas")
-  canvas.width = AUTO_THUMBNAIL_WIDTH
-  canvas.height = AUTO_THUMBNAIL_HEIGHT
+  canvas.width = Math.min(AUTO_THUMBNAIL_WIDTH, crop.sw)
+  canvas.height = Math.round((canvas.width * AUTO_THUMBNAIL_HEIGHT) / AUTO_THUMBNAIL_WIDTH)
   const ctx = canvas.getContext("2d")
   if (!ctx) return
-  ctx.drawImage(img, 0, 0, 1, 1, 0, 0, canvas.width, canvas.height)
-  ctx.drawImage(img, layout.sx, layout.sy, layout.sw, layout.sh, layout.dx, layout.dy, layout.dw, layout.dh)
+  ctx.fillStyle = "#fff"
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
   for (const quality of [0.82, 0.6]) {
     const data = canvas.toDataURL("image/jpeg", quality).split(",")[1] ?? ""
     if (data && (data.length * 3) / 4 <= MAX_BYTES) return { type: "image/jpeg", data }

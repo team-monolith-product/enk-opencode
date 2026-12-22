@@ -3,7 +3,8 @@ import {
   AUTO_THUMBNAIL_MIN_INTERVAL_MS,
   AUTO_THUMBNAIL_SETTLE_MS,
   createThumbnailScheduler,
-  thumbnailLayout,
+  firstContentRow,
+  thumbnailCrop,
 } from "./auto-thumbnail"
 
 function harness(state: { ready: boolean; visible: boolean; ok?: boolean; slow?: boolean }) {
@@ -44,35 +45,56 @@ function harness(state: { ready: boolean; visible: boolean; ok?: boolean; slow?:
   return { scheduler, advance, runs: () => runs, release: () => release(), pending: () => timers.length }
 }
 
-describe("thumbnailLayout", () => {
-  test("fits a tall preview whole and centers it", () => {
-    expect(thumbnailLayout(1030, 1900)).toEqual({
-      sx: 0,
-      sy: 0,
-      sw: 1030,
-      sh: 1900,
-      dx: 397,
-      dy: 0,
-      dw: 407,
-      dh: 750,
-    })
+describe("thumbnailCrop", () => {
+  test("keeps the top of a tall preview when content starts there", () => {
+    expect(thumbnailCrop(800, 1600, 10)).toEqual({ sx: 0, sy: 0, sw: 800, sh: 500 })
+  })
+
+  test("skips the blank space above centered content", () => {
+    expect(thumbnailCrop(800, 1600, 700)).toEqual({ sx: 0, sy: 625, sw: 800, sh: 500 })
+  })
+
+  test("stays inside the preview when content starts near the bottom", () => {
+    expect(thumbnailCrop(800, 1600, 1500)).toEqual({ sx: 0, sy: 1100, sw: 800, sh: 500 })
   })
 
   test("crops the sides of a wide preview", () => {
-    expect(thumbnailLayout(2000, 750)).toEqual({
-      sx: 400,
-      sy: 0,
-      sw: 1200,
-      sh: 750,
-      dx: 0,
-      dy: 0,
-      dw: 1200,
-      dh: 750,
-    })
+    expect(thumbnailCrop(2000, 750, 300)).toEqual({ sx: 400, sy: 0, sw: 1200, sh: 750 })
   })
 
-  test("fills a 16:10 preview exactly", () => {
-    expect(thumbnailLayout(1600, 1000)).toEqual({ sx: 0, sy: 0, sw: 1600, sh: 1000, dx: 0, dy: 0, dw: 1200, dh: 750 })
+  test("keeps a 16:10 preview whole", () => {
+    expect(thumbnailCrop(1600, 1000, 400)).toEqual({ sx: 0, sy: 0, sw: 1600, sh: 1000 })
+  })
+})
+
+describe("firstContentRow", () => {
+  const image = (rows: number[][]) => new Uint8ClampedArray(rows.flat().flatMap((v) => [v, v, v, 255]))
+
+  test("finds the first row that is not one flat color", () => {
+    expect(
+      firstContentRow(
+        image([
+          [250, 250, 250],
+          [90, 90, 90],
+          [250, 20, 250],
+        ]),
+        3,
+        3,
+      ),
+    ).toBe(2)
+  })
+
+  test("ignores faint noise and starts at the top when everything is blank", () => {
+    expect(
+      firstContentRow(
+        image([
+          [250, 245, 250],
+          [250, 250, 248],
+        ]),
+        3,
+        2,
+      ),
+    ).toBe(0)
   })
 })
 
