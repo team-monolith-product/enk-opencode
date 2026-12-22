@@ -62,6 +62,19 @@ describe("thumbnailCrop", () => {
     expect(thumbnailCrop(800, 1600, 1500)).toEqual({ sx: 0, sy: 1100, sw: 800, sh: 500 })
   })
 
+  test("shows more of a very narrow preview", () => {
+    expect(thumbnailCrop(300, 900, 0, 325)).toEqual({ sx: 0, sy: 0, sw: 300, sh: 325 })
+    expect(thumbnailCrop(300, 900, 400, 325)).toEqual({ sx: 0, sy: 351, sw: 300, sh: 325 })
+  })
+
+  test("does not widen a preview that already shows enough", () => {
+    expect(thumbnailCrop(800, 1600, 0, 325)).toEqual({ sx: 0, sy: 0, sw: 800, sh: 500 })
+  })
+
+  test("never reaches past a short narrow preview", () => {
+    expect(thumbnailCrop(300, 250, 100, 325)).toEqual({ sx: 0, sy: 0, sw: 300, sh: 250 })
+  })
+
   test("crops the sides of a wide preview", () => {
     expect(thumbnailCrop(2000, 750, 300)).toEqual({ sx: 400, sy: 0, sw: 1200, sh: 750 })
   })

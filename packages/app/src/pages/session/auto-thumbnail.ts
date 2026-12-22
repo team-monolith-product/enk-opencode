@@ -5,17 +5,18 @@ export const AUTO_THUMBNAIL_MIN_INTERVAL_MS = 3 * 60_000
 export const AUTO_THUMBNAIL_WIDTH = 1200
 export const AUTO_THUMBNAIL_HEIGHT = 750
 const MAX_BYTES = 2 * 1024 * 1024
+const MIN_VISIBLE_HEIGHT = 325
 const CONTENT_PADDING = 0.15
 const CONTENT_CONTRAST = 24
 const SCAN_WIDTH = 300
 
-export function thumbnailCrop(width: number, height: number, contentTop: number) {
+export function thumbnailCrop(width: number, height: number, contentTop: number, minHeight = 0) {
   const ratio = AUTO_THUMBNAIL_WIDTH / AUTO_THUMBNAIL_HEIGHT
   if (width / height > ratio) {
     const sw = Math.round(height * ratio)
     return { sx: Math.round((width - sw) / 2), sy: 0, sw, sh: height }
   }
-  const sh = Math.round(width / ratio)
+  const sh = Math.max(Math.round(width / ratio), Math.min(Math.round(minHeight), height))
   const top = Math.round(contentTop - sh * CONTENT_PADDING)
   return { sx: 0, sy: Math.min(Math.max(top, 0), height - sh), sw: width, sh }
 }
@@ -113,15 +114,36 @@ async function shrink(dataUrl: string): Promise<{ type: "image/jpeg"; data: stri
   img.src = dataUrl
   await img.decode()
   if (img.naturalWidth < 1 || img.naturalHeight < 1) return
-  const crop = thumbnailCrop(img.naturalWidth, img.naturalHeight, contentTop(img))
+  const crop = thumbnailCrop(
+    img.naturalWidth,
+    img.naturalHeight,
+    contentTop(img),
+    MIN_VISIBLE_HEIGHT * devicePixelRatio,
+  )
   const canvas = document.createElement("canvas")
-  canvas.width = Math.min(AUTO_THUMBNAIL_WIDTH, crop.sw)
+  canvas.width = Math.min(AUTO_THUMBNAIL_WIDTH, Math.round((crop.sh * AUTO_THUMBNAIL_WIDTH) / AUTO_THUMBNAIL_HEIGHT))
   canvas.height = Math.round((canvas.width * AUTO_THUMBNAIL_HEIGHT) / AUTO_THUMBNAIL_WIDTH)
   const ctx = canvas.getContext("2d")
   if (!ctx) return
   ctx.fillStyle = "#fff"
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
+  const dw = Math.min(canvas.width, Math.round((crop.sw * canvas.height) / crop.sh))
+  const dx = Math.round((canvas.width - dw) / 2)
+  if (dx > 0) {
+    ctx.drawImage(img, crop.sx, crop.sy, 1, crop.sh, 0, 0, dx + 1, canvas.height)
+    ctx.drawImage(
+      img,
+      crop.sx + crop.sw - 1,
+      crop.sy,
+      1,
+      crop.sh,
+      dx + dw - 1,
+      0,
+      canvas.width - dx - dw + 1,
+      canvas.height,
+    )
+  }
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, dx, 0, dw, canvas.height)
   for (const quality of [0.82, 0.6]) {
     const data = canvas.toDataURL("image/jpeg", quality).split(",")[1] ?? ""
     if (data && (data.length * 3) / 4 <= MAX_BYTES) return { type: "image/jpeg", data }
