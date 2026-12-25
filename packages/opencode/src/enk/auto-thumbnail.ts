@@ -12,8 +12,20 @@ export namespace AutoThumbnail {
 
   export class Invalid extends Error {}
 
-  export function phase(directory: string): "main_event" | "tutorial" {
+  export function phase(directory: string): Phase {
     return ServeTargets.forCwd(directory)?.kind === "tutorial" ? "tutorial" : "main_event"
+  }
+
+  export type Phase = "main_event" | "tutorial"
+
+  /** 끝난 해커톤에서 보여줄 이미지가 하나도 없는 구간. */
+  export async function missing(): Promise<Phase[]> {
+    const rails = Rails.endpoint(route)
+    if (!rails) return []
+    const res = await fetch(rails.url, { headers: rails.headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
+    if (!res.ok) return []
+    const body = (await res.json()) as { missing_phases?: Phase[] }
+    return body.missing_phases ?? []
   }
 
   export async function upload(input: { directory: string; type: string; data: string }): Promise<Result> {
