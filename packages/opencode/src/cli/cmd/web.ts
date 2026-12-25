@@ -4,6 +4,7 @@ import { cmd } from "./cmd"
 import { withNetworkOptions, resolveNetworkOptions } from "../network"
 import { Flag } from "../../flag/flag"
 import { DevServerReplay } from "../../enk/dev-server-replay"
+import { AutoThumbnailBoot } from "../../enk/auto-thumbnail-boot"
 import open from "open"
 import { networkInterfaces } from "os"
 
@@ -39,7 +40,9 @@ export const WebCommand = cmd({
     }
     const opts = await resolveNetworkOptions(args)
     // 기록된 dev 서버 커맨드 재실행 — 순수 spawn(부트스트랩 없음)이라 부팅 비용이 없다.
-    void DevServerReplay.replay().catch(() => {})
+    void DevServerReplay.replay()
+      .then(() => AutoThumbnailBoot.run())
+      .catch(() => {})
     const server = Server.listen(opts)
     const suffix = opts.basePath && opts.basePath !== "/" ? opts.basePath : ""
     UI.empty()
