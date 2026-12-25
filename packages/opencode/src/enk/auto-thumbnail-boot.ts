@@ -1,0 +1,86 @@
+import { readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { ChildEnv } from "@/util/child-env"
+import { Log } from "@/util/log"
+import { Process } from "@/util/process"
+import { AutoThumbnail } from "./auto-thumbnail"
+import { ServeTargets } from "./serve-targets"
+
+// 끝난 해커톤은 팀이 작업 화면을 다시 열지 않아 앱(브라우저)이 썸네일을 찍을 기회가 없다. 갤러리 방문이나
+// rails 의 채우기 작업으로 서버가 켜질 때, 이미지가 없는 결과물만 이미지에 든 Chrome 으로 한 번 찍어 올린다.
+export namespace AutoThumbnailBoot {
+  const log = Log.create({ service: "enk.auto-thumbnail-boot" })
+  const READY_TIMEOUT_MS = 4 * 60_000
+  const READY_POLL_MS = 3_000
+  const COMMAND_TIMEOUT_MS = 60_000
+  const SETTLE_MS = 4_000
+  const CONTENT_ATTEMPTS = 4
+  const SESSION = "auto-thumbnail"
+  const HAS_CONTENT =
+    "!!document.body && (document.body.innerText.trim().length > 0 || !!document.querySelector('img,canvas,svg,video'))"
+
+  export type Deps = {
+    ready: (url: string) => Promise<boolean>
+    shoot: (url: string) => Promise<string | undefined>
+  }
+
+  async function ready(url: string) {
+    const deadline = Date.now() + READY_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      const res = await fetch(url, { signal: AbortSignal.timeout(READY_TIMEOUT_MS) }).catch(() => undefined)
+      void res?.body?.cancel().catch(() => {})
+      if (res?.ok) return true
+      await Bun.sleep(READY_POLL_MS)
+    }
+    return false
+  }
+
+  async function browser(...args: string[]) {
+    const result = await Process.run(["agent-browser", "--session", SESSION, ...args], {
+      env: ChildEnv.mask(),
+      abort: AbortSignal.timeout(COMMAND_TIMEOUT_MS),
+    })
+    return result.stdout.toString().trim()
+  }
+
+  async function shoot(url: string) {
+    const file = join(tmpdir(), `auto-thumbnail-${process.pid}.jpeg`)
+    try {
+      await browser("set", "viewport", "1280", "800")
+      await browser("open", url)
+      for (let attempt = 0; attempt < CONTENT_ATTEMPTS; attempt++) {
+        await browser("wait", String(SETTLE_MS))
+        if ((await browser("eval", HAS_CONTENT)) !== "true") continue
+        await browser("screenshot", "--screenshot-format", "jpeg", "--screenshot-quality", "82", file)
+        return (await readFile(file)).toString("base64")
+      }
+    } finally {
+      await browser("close").catch(() => {})
+      await rm(file, { force: true })
+    }
+  }
+
+  export async function run(deps: Deps = { ready, shoot }) {
+    for (const phase of await AutoThumbnail.missing()) {
+      const target = phase === "tutorial" ? ServeTargets.tutorial() : ServeTargets.project()
+      if (!target) continue
+      const url = `http://localhost:${target.port}`
+      try {
+        if (!(await deps.ready(url))) {
+          log.info("app did not come up, skipping", { phase })
+          continue
+        }
+        const data = await deps.shoot(url)
+        if (!data) {
+          log.info("app stayed blank, skipping", { phase })
+          continue
+        }
+        const result = await AutoThumbnail.upload({ directory: target.dir, type: "image/jpeg", data })
+        log.info("captured", { phase, result })
+      } catch (err) {
+        log.warn("capture failed", { phase, error: err instanceof Error ? err.message : String(err) })
+      }
+    }
+  }
+}

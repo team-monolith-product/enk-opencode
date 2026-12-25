@@ -1,0 +1,95 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { AutoThumbnailBoot } from "../../src/enk/auto-thumbnail-boot"
+
+const ENV_KEYS = ["ENK_HACKATHON_RAILS_URL", "ENK_AI_USAGE_TOKEN", "ENK_PROJECT_DIRECTORY"]
+const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]))
+
+let missing: string[] = []
+let status = 200
+let uploads: unknown[] = []
+let visited: string[] = []
+let server: ReturnType<typeof Bun.serve>
+
+beforeAll(() => {
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      if (req.method === "GET") return Response.json({ missing_phases: missing }, { status })
+      uploads.push((await req.formData()).get("phase"))
+      return new Response(null, { status: 204 })
+    },
+  })
+})
+
+afterAll(() => server.stop(true))
+
+beforeEach(() => {
+  missing = []
+  status = 200
+  uploads = []
+  visited = []
+  process.env["ENK_HACKATHON_RAILS_URL"] = `http://localhost:${server.port}`
+  process.env["ENK_AI_USAGE_TOKEN"] = "team-token"
+  process.env["ENK_PROJECT_DIRECTORY"] = "/home/jovyan/fs/teams/1/project-directory"
+})
+
+afterEach(() => {
+  for (const key of ENV_KEYS) {
+    if (originalEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = originalEnv[key]
+  }
+})
+
+const deps = (over: Partial<AutoThumbnailBoot.Deps> = {}): AutoThumbnailBoot.Deps => ({
+  ready: async () => true,
+  shoot: async (url) => {
+    visited.push(url)
+    return Buffer.from("jpeg").toString("base64")
+  },
+  ...over,
+})
+
+describe("AutoThumbnailBoot", () => {
+  test("captures each missing phase from its own port", async () => {
+    missing = ["main_event", "tutorial"]
+    await AutoThumbnailBoot.run(deps())
+
+    expect(visited).toEqual(["http://localhost:3000", "http://localhost:3001"])
+    expect(uploads).toEqual(["main_event", "tutorial"])
+  })
+
+  test("does not start a browser when nothing is missing", async () => {
+    await AutoThumbnailBoot.run(deps())
+    expect(visited).toEqual([])
+  })
+
+  test("does nothing against a rails without the endpoint or without rails", async () => {
+    missing = ["main_event"]
+    status = 404
+    await AutoThumbnailBoot.run(deps())
+    delete process.env["ENK_HACKATHON_RAILS_URL"]
+    await AutoThumbnailBoot.run(deps())
+    expect(visited).toEqual([])
+  })
+
+  test("skips apps that never come up or stay blank", async () => {
+    missing = ["main_event"]
+    await AutoThumbnailBoot.run(deps({ ready: async () => false }))
+    expect(visited).toEqual([])
+    await AutoThumbnailBoot.run(deps({ shoot: async () => undefined }))
+    expect(uploads).toEqual([])
+  })
+
+  test("keeps going when one phase fails", async () => {
+    missing = ["main_event", "tutorial"]
+    await AutoThumbnailBoot.run(
+      deps({
+        shoot: async (url) => {
+          if (url.endsWith("3000")) throw new Error("chrome crashed")
+          return Buffer.from("jpeg").toString("base64")
+        },
+      }),
+    )
+    expect(uploads).toEqual(["tutorial"])
+  })
+})
