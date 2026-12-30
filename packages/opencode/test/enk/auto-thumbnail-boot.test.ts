@@ -92,4 +92,27 @@ describe("AutoThumbnailBoot", () => {
     )
     expect(uploads).toEqual(["tutorial"])
   })
+
+  const samples = (values: string[]) => {
+    let reads = 0
+    const read = async () => values[Math.min(reads++, values.length - 1)]!
+    return { read, reads: () => reads }
+  }
+  const instant = async () => {}
+
+  test("waits for late data instead of the loading screen", async () => {
+    const app = samples(["6/0/0/0", "6/0/0/0", "6/0/0/0", "900/4/1/0", "900/4/4/0"])
+    expect(await AutoThumbnailBoot.settle(app.read, instant)).toBe(true)
+    expect(app.reads()).toBe(9)
+  })
+
+  test("captures an app that never stops moving once the limit is reached", async () => {
+    let n = 0
+    expect(await AutoThumbnailBoot.settle(async () => `${++n}/0/0/0`, instant)).toBe(true)
+    expect(n).toBe(15)
+  })
+
+  test("gives up on an app that stays empty", async () => {
+    expect(await AutoThumbnailBoot.settle(async () => '"empty"', instant)).toBe(false)
+  })
 })

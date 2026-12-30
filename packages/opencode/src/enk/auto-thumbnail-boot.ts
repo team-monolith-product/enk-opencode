@@ -14,11 +14,13 @@ export namespace AutoThumbnailBoot {
   const READY_TIMEOUT_MS = 4 * 60_000
   const READY_POLL_MS = 3_000
   const COMMAND_TIMEOUT_MS = 60_000
-  const SETTLE_MS = 4_000
-  const CONTENT_ATTEMPTS = 4
+  const SAMPLE_MS = 2_000
+  const QUIET_SAMPLES = 4
+  const MAX_SAMPLES = 15
   const SESSION = "auto-thumbnail"
-  const HAS_CONTENT =
-    "!!document.body && (document.body.innerText.trim().length > 0 || !!document.querySelector('img,canvas,svg,video'))"
+  // 화면에 보이는 것의 지문. 비어 있으면 "empty".
+  const FINGERPRINT =
+    "(()=>{const t=document.body?.innerText.trim()??'',i=[...document.images],m=document.querySelectorAll('canvas,svg,video').length;return t||i.length||m?[t.length,i.length,i.filter(e=>e.complete).length,m].join('/'):'empty'})()"
 
   export type Deps = {
     ready: (url: string) => Promise<boolean>
@@ -44,17 +46,27 @@ export namespace AutoThumbnailBoot {
     return result.stdout.toString().trim()
   }
 
+  /** 화면이 잠잠해질 때까지 기다린다. 계속 바뀌는 앱은 상한까지만 보고 찍는다. 끝까지 비어 있으면 false. */
+  export async function settle(read: () => Promise<string>, sleep: (ms: number) => Promise<unknown> = Bun.sleep) {
+    let last = "empty"
+    let quiet = 0
+    for (let sample = 0; sample < MAX_SAMPLES && quiet < QUIET_SAMPLES; sample++) {
+      await sleep(SAMPLE_MS)
+      const next = (await read()).replaceAll('"', "")
+      quiet = next !== "empty" && next === last ? quiet + 1 : 0
+      last = next
+    }
+    return last !== "empty"
+  }
+
   async function shoot(url: string) {
     const file = join(tmpdir(), `auto-thumbnail-${process.pid}.jpeg`)
     try {
       await browser("set", "viewport", "1280", "800")
       await browser("open", url)
-      for (let attempt = 0; attempt < CONTENT_ATTEMPTS; attempt++) {
-        await browser("wait", String(SETTLE_MS))
-        if ((await browser("eval", HAS_CONTENT)) !== "true") continue
-        await browser("screenshot", "--screenshot-format", "jpeg", "--screenshot-quality", "82", file)
-        return (await readFile(file)).toString("base64")
-      }
+      if (!(await settle(() => browser("eval", FINGERPRINT)))) return
+      await browser("screenshot", "--screenshot-format", "jpeg", "--screenshot-quality", "82", file)
+      return (await readFile(file)).toString("base64")
     } finally {
       await browser("close").catch(() => {})
       await rm(file, { force: true })
