@@ -51,7 +51,7 @@ let pending: Array<() => unknown> = []
 
 // ── 디버깅 로깅 ──
 // 브릿지 버전 — 부팅 시 콘솔에 남겨 배포된 번들을 식별한다. 브릿지 변경 시 올린다.
-const BRIDGE_VERSION = "1.1.0"
+const BRIDGE_VERSION = "1.1.1"
 // installConsoleForwarding 가 console.* 를 오버라이드해 부모로 포워딩하므로, 브릿지 내부 디버그 로깅은
 // 원본 console 을 캡처해 쓴다(안 그러면 console.debug → onConsole 전송 → 또 console.debug 로 무한 재귀).
 const rawConsole = {
@@ -385,6 +385,13 @@ function snapshotDom(query?: DomQuery): DomSnapshot {
 
 // ── 화면 캡처 (cross-origin canvas taint 회피: iframe 내부에서 수행) ──────────
 
+// 못 받은 이미지 하나가 전체 캡처를 실패시키지 않게 투명 이미지로 메우고, /_next/image?url=... 처럼
+// 물음표 뒤만 다른 이미지를 한 장으로 합치지 않게 한다.
+const EMBED = {
+  imagePlaceholder: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==",
+  includeQueryParams: true,
+}
+
 async function capture(options?: CaptureOptions): Promise<string> {
   const type = options?.type ?? "image/png"
   const node = document.documentElement
@@ -396,7 +403,7 @@ async function capture(options?: CaptureOptions): Promise<string> {
   const fullH = node.scrollHeight
   try {
     // 명시적 전체 스크롤 크기 지정 → 캔버스 배율이 결정적(canvas.width / fullW = pixelRatio).
-    const canvas = await htmlToImage.toCanvas(node, { width: fullW, height: fullH, cacheBust: true })
+    const canvas = await htmlToImage.toCanvas(node, { ...EMBED, width: fullW, height: fullH, cacheBust: true })
     const rx = canvas.width / fullW
     const ry = canvas.height / fullH
     const out = document.createElement("canvas")
@@ -418,8 +425,8 @@ async function capture(options?: CaptureOptions): Promise<string> {
     return type === "image/jpeg" ? out.toDataURL("image/jpeg", options?.quality ?? 0.92) : out.toDataURL("image/png")
   } catch {
     // 크롭 경로 실패 시 전체 페이지라도 반환(기존 동작 폴백).
-    if (type === "image/jpeg") return htmlToImage.toJpeg(node, { quality: options?.quality ?? 0.92 })
-    return htmlToImage.toPng(node)
+    if (type === "image/jpeg") return htmlToImage.toJpeg(node, { ...EMBED, quality: options?.quality ?? 0.92 })
+    return htmlToImage.toPng(node, EMBED)
   }
 }
 
