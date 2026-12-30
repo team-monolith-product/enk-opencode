@@ -42,6 +42,7 @@ afterEach(() => {
 
 const deps = (over: Partial<AutoThumbnailBoot.Deps> = {}): AutoThumbnailBoot.Deps => ({
   ready: async () => true,
+  roomy: async () => true,
   shoot: async (url) => {
     visited.push(url)
     return Buffer.from("jpeg").toString("base64")
@@ -78,6 +79,19 @@ describe("AutoThumbnailBoot", () => {
     expect(visited).toEqual([])
     await AutoThumbnailBoot.run(deps({ shoot: async () => undefined }))
     expect(uploads).toEqual([])
+  })
+
+  test("never starts a browser when the server is short on memory", async () => {
+    missing = ["main_event"]
+    await AutoThumbnailBoot.run(deps({ roomy: async () => false }))
+    expect(visited).toEqual([])
+  })
+
+  test("counts reclaimable file cache as free memory", () => {
+    const stat = "anon 900\ninactive_file 300\n"
+    expect(AutoThumbnailBoot.headroom({ max: "2000\n", current: "1500\n", stat })).toBe(800)
+    expect(AutoThumbnailBoot.headroom({ max: "max\n", current: "1500\n", stat })).toBeUndefined()
+    expect(AutoThumbnailBoot.headroom({ max: "", current: "", stat: "" })).toBeUndefined()
   })
 
   test("keeps going when one phase fails", async () => {

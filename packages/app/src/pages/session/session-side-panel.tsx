@@ -201,10 +201,9 @@ export function SessionSidePanel(props: {
     previewBridge.setCanCapture(!!preview.previewUrl() && preview.previewReady() && reviewOpen())
   })
   createAutoThumbnail({
+    url: preview.previewUrl,
     revision: preview.previewRevision,
-    loads: preview.bridge.loads,
-    ready: () => previewBridge.canCapture() && preview.bridge.connected(),
-    capture: previewBridge.capture,
+    ready: preview.previewReady,
     upload: preview.uploadThumbnail,
   })
   // 주소창 입력: 파일 탭이 활성이면 파일 경로를 읽기 전용 표시, 아니면(미리보기) host 고정 + 경로 편집 가능.
